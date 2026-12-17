@@ -93,7 +93,7 @@ export class EveClient {
     this.infoCache.clear();
   }
 
-  /** Exact name → id. kind is "alliances" or "corporations". Null if no such alliance or corp. */
+  /** Exact name → id. kind is "alliances", "corporations" or "systems". Null if there's no such name. */
   async idForName(kind, name) {
     try {
       const found = await this.esi('/universe/ids/', { method: 'POST', body: JSON.stringify([name]) });
@@ -107,6 +107,30 @@ export class EveClient {
   /** The ids of every corp currently in an alliance. ESI refreshes this about hourly. */
   async allianceCorporations(allianceId) {
     return this.esi(`/alliances/${allianceId}/corporations/`);
+  }
+
+  /** Sov campaigns (entosis fights) across New Eden, including upcoming ones. ESI caches this 5 seconds. */
+  async sovCampaigns() {
+    return this.esi('/sovereignty/campaigns/');
+  }
+
+  /** Every sov structure in New Eden, with its owner, ADM and vulnerability window. ESI caches this 2 minutes. */
+  async sovStructures() {
+    return this.esi('/sovereignty/structures/');
+  }
+
+  /**
+   * Names for ids of any kind (systems, item types, alliances...). Names never change for systems and
+   * types, so they're cached for good, outside clearCache. Returns Map<id, name>; unknown ids are left out.
+   */
+  async names(ids) {
+    this.nameCache ??= new Map();
+    const missing = [...new Set(ids)].filter((id) => id && !this.nameCache.has(id));
+    for (let i = 0; i < missing.length; i += 1000) {
+      const rows = await this.esi('/universe/names/', { method: 'POST', body: JSON.stringify(missing.slice(i, i + 1000)) });
+      for (const row of rows) this.nameCache.set(row.id, row.name);
+    }
+    return new Map(ids.filter((id) => this.nameCache.has(id)).map((id) => [id, this.nameCache.get(id)]));
   }
 
   async ticker(kind, id) {

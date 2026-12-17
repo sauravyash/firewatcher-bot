@@ -13,6 +13,7 @@ import {
   welcomeMember,
 } from './commands.js';
 import { RoleManager, manageRolesCommand } from './panel.js';
+import { SovWatcher, sovCommands } from './sov.js';
 
 // GuildMembers (privileged: enable "Server Members Intent" in the Developer Portal) is only for join
 // events. Members are still fetched one at a time over REST when needed. GuildMessages is for the verify
@@ -24,15 +25,20 @@ const store = new Store(config.dbPath);
 const eve = new EveClient({ ...config.eve, contactEmail: config.contactEmail });
 const verifier = new Verifier({ client, store, eve, config });
 const roleManager = config.manager ? new RoleManager({ client, store, eve, verifier, config }) : null;
-const deps = { store, eve, verifier, roleManager, config };
+const sovWatcher = new SovWatcher({ client, store, eve, verifier });
+const deps = { store, eve, verifier, roleManager, sovWatcher, config };
 
 client.once(Events.ClientReady, async (c) => {
   console.log(`Logged in as ${c.user.tag}`);
   for (const { guildId, name } of config.guilds.values()) {
     try {
       const guild = await c.guilds.fetch(guildId);
-      // Guild-scoped commands show up instantly. /manage-roles only exists on the role manager's server.
-      await guild.commands.set(guildId === config.manager?.guildId ? [...commandData, manageRolesCommand] : commandData);
+      // Guild-scoped commands show up instantly. /manage-roles only exists on the role manager's server,
+      // and /timer and /sov only on servers with a "sov" block.
+      const commands = [...commandData];
+      if (guildId === config.manager?.guildId) commands.push(manageRolesCommand);
+      if (config.guilds.get(guildId).sov) commands.push(...sovCommands);
+      await guild.commands.set(commands);
       console.log(`Serving ${guild.name} (${guildId})`);
     } catch (err) {
       console.error(`Could not set up ${name}: is the bot invited to that server?`, err.message);
@@ -45,6 +51,9 @@ client.once(Events.ClientReady, async (c) => {
   verifier.syncAll().catch((err) => console.error('Startup sync failed:', err));
 
   setInterval(() => verifier.syncAll().catch((err) => console.error('Periodic sync failed:', err)), config.syncMinutes * 60_000);
+
+  // Campaign, sov structure and timer polling. Idle on servers without a "sov" block.
+  sovWatcher.start();
 });
 
 client.on(Events.InteractionCreate, async (interaction) => {

@@ -37,8 +37,10 @@ const MILITIA_ROLES = {
 const GUILD_KEYS = [
   'name', 'verifiedRoleId', 'corpRoles', 'allianceRoles', 'corpMemberRoleId', 'allowedCorporations',
   'allowedAlliances', ...Object.keys(MILITIA_ROLES), 'rolesFrom', 'setNicknames', 'nickFormat',
-  'verifyChannelId', 'verifyPanelChannels',
+  'verifyChannelId', 'verifyPanelChannels', 'sov',
 ];
+
+const SOV_KEYS = ['allianceIds', 'alertChannelId', 'timerChannelId', 'pingRoleId', 'opsRoleIds', 'admWarnBelow'];
 
 const DISCORD_ID = /^\d{17,20}$/;
 
@@ -207,6 +209,41 @@ function guildConfig(guildId, raw, where, p) {
     verifyChannelId: p.discordId(where, raw, 'verifyChannelId', optional),
     // Optional: channels where the verify panel is kept as the latest message.
     verifyPanelChannels: p.discordIds(where, raw, 'verifyPanelChannels'),
+
+    // Optional: sov alerts and the timer board (see sovConfig).
+    sov: sovConfig(raw.sov, `${where} → sov`, p),
+  };
+}
+
+/**
+ * Optional sov alerts for a server: campaigns against, and ADM of, the listed alliances' sov structures,
+ * plus a timer board. Null when the server has no "sov" block.
+ */
+function sovConfig(raw, at, p) {
+  if (raw == null) return null;
+  if (!p.knownKeys(at, raw, SOV_KEYS)) return null;
+  const allianceIds = p.eveIds(at, raw, 'allianceIds');
+  if (!allianceIds.size) p.add(at, 'list at least one alliance in allianceIds');
+  const alertChannelId = p.discordId(at, raw, 'alertChannelId');
+  let admWarnBelow = 2;
+  if (raw.admWarnBelow != null) {
+    admWarnBelow = Number(raw.admWarnBelow);
+    if (typeof raw.admWarnBelow !== 'number' || admWarnBelow < 0 || admWarnBelow > 6) {
+      p.add(at, 'admWarnBelow must be a number from 0 (off) to 6');
+    }
+  }
+  return {
+    allianceIds,
+    // Campaigns, systems gained or lost, and ADM warnings.
+    alertChannelId,
+    // The timer board and timer pings. Defaults to the alert channel.
+    timerChannelId: p.discordId(at, raw, 'timerChannelId', { optional: true }) ?? alertChannelId,
+    // Optional: mentioned on campaigns, lost systems and timer pings.
+    pingRoleId: p.discordId(at, raw, 'pingRoleId', { optional: true }),
+    // Who can use /timer and /sov. Empty: only members with Manage Server.
+    opsRoleIds: p.discordIds(at, raw, 'opsRoleIds'),
+    // Warn when a system's ADM drops below this. 0 turns ADM warnings off.
+    admWarnBelow,
   };
 }
 

@@ -113,6 +113,55 @@ and `corpRoles` need the file.
 | `/resync` | Manage Roles | Force a full refresh now |
 | `/post-verify` | Manage Roles | Post a "Verify with EVE Online" button in the current channel. Each click gives that member their own private login link, the same as `/verify`. The bot needs View Channel, Send Messages and Embed Links there. |
 | `/manage-roles` | Panel root and admin | Open the [role manager panel](#role-manager-panel) (only on `MANAGER_GUILD_ID`) |
+| `/timer add <system> <structure> <when> [notes]` | Sov ops | Add a timer to the [board](#sov-alerts-and-timers). `when` is time left (`1d 4h 30m`) or EVE time (`18:30`, `2026-12-10 18:30`). |
+| `/timer list`, `/timer remove <id>` | Sov ops | List timers, or remove one by its board number |
+| `/sov status` | Sov ops | Systems held, lowest ADM, campaigns against you and the next timers |
+
+## Sov alerts and timers
+
+Add a `sov` block to a server in `guilds.json` to watch your alliance's sovereignty. It uses public
+ESI data only, so no director logins are needed:
+
+```json
+"sov": {
+  "allianceIds": [99014522],
+  "alertChannelId": "111111111111111111",
+  "timerChannelId": "222222222222222222",
+  "pingRoleId": "333333333333333333",
+  "opsRoleIds": ["444444444444444444"],
+  "admWarnBelow": 2
+}
+```
+
+| Field | What |
+|---|---|
+| `allianceIds` | Alliances whose sov to watch (EVE ids) |
+| `alertChannelId` | Where alerts go |
+| `timerChannelId` (optional) | Where the timer board and timer pings go. Defaults to the alert channel. |
+| `pingRoleId` (optional) | Mentioned on campaigns, lost systems and timer pings. The role must be mentionable, or the bot needs Mention @everyone. |
+| `opsRoleIds` (optional) | Who can use `/timer` and `/sov`. Members with Manage Server always can. |
+| `admWarnBelow` (optional) | Warn when a system's ADM falls below this. Default 2; 0 turns it off. |
+
+What it does:
+
+- **Campaigns** (checked every minute): when one of your sov structures is contested, it posts an
+  alert with a ping and adds a timer for when the command nodes spawn. It posts again when the fight
+  is over.
+- **Sov structures** (every 2 minutes): it reports systems gained, systems lost (with a ping), and
+  systems whose ADM falls below `admWarnBelow`.
+- **Timer board**: one message in the timer channel listing upcoming timers, edited in place and
+  pinned if the bot has Pin Messages. Timers stay on it for an hour after they end. Each timer gets
+  a ping 60 minutes, 15 minutes and 0 minutes before it ends.
+
+The bot needs View Channel, Send Messages, Embed Links and Read Message History in both channels.
+All times are EVE time (UTC); Discord also shows each timer in the reader's own time.
+
+Changes to the block apply on the next sync. `/timer` and `/sov` are registered at startup, so
+**restart the bot after adding a `sov` block to a server for the first time.** Deploy the code
+before adding the block, since older code rejects the unknown field.
+
+Not covered yet: structure fuel, reinforcement timers from structure notifications, and skyhooks.
+Those need a director's ESI login.
 
 ## Role manager panel
 

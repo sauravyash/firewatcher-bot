@@ -53,6 +53,40 @@ CREATE TABLE IF NOT EXISTS role_log (
   summary    TEXT    NOT NULL
 );
 
+-- Sov timers on a server. source_key is set for timers the bot made itself (e.g. "campaign:123"), so a
+-- second sighting doesn't add it twice; manual timers have none. pinged counts the pings already sent.
+CREATE TABLE IF NOT EXISTS timers (
+  id          INTEGER PRIMARY KEY,
+  guild_id    TEXT    NOT NULL,
+  system_id   INTEGER,
+  system_name TEXT    NOT NULL,
+  structure   TEXT    NOT NULL,
+  notes       TEXT    NOT NULL DEFAULT '',
+  ends_at     INTEGER NOT NULL,
+  source_key  TEXT,
+  created_by  TEXT    NOT NULL,
+  created_at  INTEGER NOT NULL,
+  pinged      INTEGER NOT NULL DEFAULT 0
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_timers_source ON timers (guild_id, source_key) WHERE source_key IS NOT NULL;
+
+-- The last seen sov structures of watched alliances, to spot systems gained or lost and ADM changes.
+CREATE TABLE IF NOT EXISTS sov_holdings (
+  structure_id INTEGER PRIMARY KEY,
+  alliance_id  INTEGER NOT NULL,
+  system_id    INTEGER NOT NULL,
+  type_id      INTEGER NOT NULL,
+  adm          REAL,
+  vuln_start   TEXT,
+  vuln_end     TEXT
+);
+
+-- Small bits of bot state that survive restarts, such as the id of each timer board message.
+CREATE TABLE IF NOT EXISTS bot_state (
+  key   TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+
 -- Single-use links that /manage-roles hands out.
 CREATE TABLE IF NOT EXISTS panel_links (
   token      TEXT PRIMARY KEY,
@@ -253,5 +287,89 @@ export class Store {
 
   roleLog(guildId, limit = 40) {
     return this.db.prepare('SELECT * FROM role_log WHERE guild_id = ? ORDER BY id DESC LIMIT ?').all(guildId, limit);
+  }
+
+  // --- Sov timers ---
+
+  /**
+   * Adds a timer. With a sourceKey already on this server, nothing is added and null is returned, so
+   * the bot can report each campaign once.
+   */
+  addTimer(guildId, { systemId, systemName, structure, notes, endsAt, sourceKey, createdBy }) {
+    const { changes, lastInsertRowid } = this.db
+      .prepare(
+        `INSERT INTO timers (guild_id, system_id, system_name, structure, notes, ends_at, source_key, created_by, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT DO NOTHING`,
+      )
+      .run(guildId, systemId ?? null, systemName, structure, notes ?? '', endsAt, sourceKey ?? null, createdBy, now());
+    return changes ? this.timer(guildId, Number(lastInsertRowid)) : null;
+  }
+
+  timer(guildId, id) {
+    return this.db.prepare('SELECT * FROM timers WHERE guild_id = ? AND id = ?').get(guildId, id);
+  }
+
+  timerBySource(guildId, sourceKey) {
+    return this.db.prepare('SELECT * FROM timers WHERE guild_id = ? AND source_key = ?').get(guildId, sourceKey);
+  }
+
+  /** Timers ending after `since` (unix seconds), soonest first. */
+  timersSince(guildId, since) {
+    return this.db.prepare('SELECT * FROM timers WHERE guild_id = ? AND ends_at >= ? ORDER BY ends_at, id').all(guildId, since);
+  }
+
+  setTimerEnd(guildId, id, endsAt) {
+    this.db.prepare('UPDATE timers SET ends_at = ?, pinged = 0 WHERE guild_id = ? AND id = ?').run(endsAt, guildId, id);
+  }
+
+  setTimerPinged(id, pinged) {
+    this.db.prepare('UPDATE timers SET pinged = ? WHERE id = ?').run(pinged, id);
+  }
+
+  removeTimer(guildId, id) {
+    return this.db.prepare('DELETE FROM timers WHERE guild_id = ? AND id = ?').run(guildId, id).changes > 0;
+  }
+
+  /** Forgets timers that ended before `before` (unix seconds). */
+  pruneTimers(before) {
+    this.db.prepare('DELETE FROM timers WHERE ends_at < ?').run(before);
+  }
+
+  // --- Sov holdings snapshot ---
+
+  sovHoldings() {
+    return this.db.prepare('SELECT * FROM sov_holdings').all();
+  }
+
+  /** Replaces the whole snapshot in one transaction. Rows are in the shape sovHoldings returns. */
+  replaceSovHoldings(rows) {
+    const insert = this.db.prepare(
+      `INSERT INTO sov_holdings (structure_id, alliance_id, system_id, type_id, adm, vuln_start, vuln_end)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    );
+    this.db.exec('BEGIN');
+    try {
+      this.db.exec('DELETE FROM sov_holdings');
+      for (const r of rows) {
+        insert.run(r.structure_id, r.alliance_id, r.system_id, r.type_id, r.adm ?? null, r.vuln_start ?? null, r.vuln_end ?? null);
+      }
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  // --- Small persistent state ---
+
+  getState(key) {
+    return this.db.prepare('SELECT value FROM bot_state WHERE key = ?').get(key)?.value ?? null;
+  }
+
+  setState(key, value) {
+    this.db
+      .prepare('INSERT INTO bot_state (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value')
+      .run(key, value);
   }
 }

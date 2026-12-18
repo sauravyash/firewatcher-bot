@@ -14,6 +14,7 @@ import {
 } from './commands.js';
 import { RoleManager, manageRolesCommand } from './panel.js';
 import { SovWatcher, sovCommands } from './sov.js';
+import { TokenVault, esiCommands } from './vault.js';
 
 // GuildMembers (privileged: enable "Server Members Intent" in the Developer Portal) is only for join
 // events. Members are still fetched one at a time over REST when needed. GuildMessages is for the verify
@@ -26,7 +27,8 @@ const eve = new EveClient({ ...config.eve, contactEmail: config.contactEmail });
 const verifier = new Verifier({ client, store, eve, config });
 const roleManager = config.manager ? new RoleManager({ client, store, eve, verifier, config }) : null;
 const sovWatcher = new SovWatcher({ client, store, eve, verifier });
-const deps = { store, eve, verifier, roleManager, sovWatcher, config };
+const vault = new TokenVault({ client, store, eve, verifier, key: config.tokenKey });
+const deps = { store, eve, verifier, roleManager, sovWatcher, vault, config };
 
 client.once(Events.ClientReady, async (c) => {
   console.log(`Logged in as ${c.user.tag}`);
@@ -34,10 +36,10 @@ client.once(Events.ClientReady, async (c) => {
     try {
       const guild = await c.guilds.fetch(guildId);
       // Guild-scoped commands show up instantly. /manage-roles only exists on the role manager's server,
-      // and /timer and /sov only on servers with a "sov" block.
+      // and /timer, /sov and /esi only on servers with a "sov" block (/esi also needs TOKEN_KEY).
       const commands = [...commandData];
       if (guildId === config.manager?.guildId) commands.push(manageRolesCommand);
-      if (config.guilds.get(guildId).sov) commands.push(...sovCommands);
+      if (config.guilds.get(guildId).sov) commands.push(...sovCommands, ...(vault.enabled ? esiCommands : []));
       await guild.commands.set(commands);
       console.log(`Serving ${guild.name} (${guildId})`);
     } catch (err) {
@@ -54,6 +56,8 @@ client.once(Events.ClientReady, async (c) => {
 
   // Campaign, sov structure and timer polling. Idle on servers without a "sov" block.
   sovWatcher.start();
+  // Re-checks saved director logins twice a day. Idle without TOKEN_KEY.
+  vault.start();
 });
 
 client.on(Events.InteractionCreate, async (interaction) => {

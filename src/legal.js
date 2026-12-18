@@ -1,7 +1,7 @@
 // Terms of Service and Privacy Policy pages, linked from the bot's Discord application settings.
 // Keep the privacy policy in step with what db.js actually stores.
 
-const UPDATED = '8 October 2026';
+const UPDATED = '19 December 2026';
 
 export function termsPage({ contactEmail }) {
   return page('Terms of Service', `
@@ -17,6 +17,9 @@ pages, you agree to these terms.</p>
     faction warfare enlistment, and keeps them up to date.</li>
   <li>Lets server staff look up which characters a member has linked, and manage which alliances and
     corporations get which roles.</li>
+  <li>Posts sovereignty alerts and timers. Corporation directors can choose to give the bot a "director
+    login" for one of their characters, so it can read that character's notifications and the
+    corporation's structures for those alerts.</li>
 </ul>
 
 <h2>Your responsibilities</h2>
@@ -67,6 +70,13 @@ removed. The bot keeps as little as it needs to give you the right Discord roles
     it over</td><td>Until you unlink the character</td></tr>
   <tr><td>A short random code tying an EVE login (or a staff sign-in link) to your Discord account</td>
     <td>To finish the login you started</td><td>Deleted when used, or after 10 minutes</td></tr>
+  <tr><td>Only if you add a director login with <code>/esi add</code>: an EVE refresh token for that
+    character, the permissions (scopes) it grants, and when it was added and last checked. The token is
+    encrypted before it's stored.</td>
+    <td>So the bot can read that character's notifications and your corporation's structures, to post
+    sovereignty alerts (for example a structure under attack or low on fuel)</td>
+    <td>Until you remove it with <code>/esi remove</code>, unlink the character, or the character moves to
+    another Discord or EVE account</td></tr>
   <tr><td>For server staff using the role manager: your Discord id and display name next to the changes you
     make</td><td>So staff can see who changed what</td><td>Kept with the server's role settings</td></tr>
 </table>
@@ -74,10 +84,18 @@ removed. The bot keeps as little as it needs to give you the right Discord roles
 <h2>What the bot does not store</h2>
 <ul>
   <li>Your EVE Online password or account details. You log in on CCP's own site; the bot never sees them.</li>
-  <li>EVE access or refresh tokens. The bot asks only for your character's public identity, uses the login
-    once to prove you own the character, and then discards it.</li>
+  <li>EVE tokens from <code>/verify</code>. Verifying asks only for your character's public identity, uses
+    the login once to prove you own the character, and then discards it. Only a director login you add on
+    purpose with <code>/esi add</code> is kept (see above).</li>
   <li>Your messages. The bot doesn't read message content.</li>
 </ul>
+
+<h2>Director logins</h2>
+<p>A director login lets the bot read only what its scopes allow: that character's notifications and its
+corporation's structures. The bot uses it only for sovereignty alerts, never shows the token to anyone,
+and keeps it encrypted. You can delete it at any time with <code>/esi remove</code>, and you can also revoke
+the bot in your EVE account's third-party applications, after which the token stops working. Server
+managers can see which characters have a director login saved and can remove them.</p>
 
 <h2>Where the information comes from</h2>
 <p>Your Discord id comes from Discord when you use a command. Character details come from your EVE login

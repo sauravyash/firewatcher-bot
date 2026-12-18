@@ -6,6 +6,9 @@ const JWKS = createRemoteJWKSet(new URL('https://login.eveonline.com/oauth/jwks'
 const ISSUERS = ['login.eveonline.com', 'https://login.eveonline.com'];
 const ESI = 'https://esi.evetech.net/latest';
 
+/** EVE no longer accepts a refresh token: revoked by the player, expired, or the app lost its scopes. */
+export class TokenRevokedError extends Error {}
+
 export class EveClient {
   constructor({ clientId, clientSecret, callbackUrl, contactEmail }) {
     this.clientId = clientId;
@@ -15,19 +18,20 @@ export class EveClient {
     this.infoCache = new Map();
   }
 
-  authorizeUrl(state) {
+  /** The EVE login page. publicData proves identity only; director logins ask for more (see vault.js). */
+  authorizeUrl(state, scopes = ['publicData']) {
     const params = new URLSearchParams({
       response_type: 'code',
       redirect_uri: this.callbackUrl,
       client_id: this.clientId,
-      scope: 'publicData',
+      scope: scopes.join(' '),
       state,
     });
     return `${AUTHORIZE_URL}?${params}`;
   }
 
-  /** Exchanges an SSO code for a token and returns the verified character identity. */
-  async verifyLogin(code) {
+  /** POSTs to the SSO token endpoint. A revoked or expired refresh token throws TokenRevokedError. */
+  async tokenRequest(body) {
     const basic = Buffer.from(`${this.clientId}:${this.clientSecret}`).toString('base64');
     const res = await fetch(TOKEN_URL, {
       method: 'POST',
@@ -36,11 +40,18 @@ export class EveClient {
         'Content-Type': 'application/x-www-form-urlencoded',
         'User-Agent': this.userAgent,
       },
-      body: new URLSearchParams({ grant_type: 'authorization_code', code }),
+      body: new URLSearchParams(body),
     });
-    if (!res.ok) throw new Error(`EVE token exchange failed: ${res.status} ${await res.text()}`);
-    const { access_token: accessToken } = await res.json();
+    if (!res.ok) {
+      const text = await res.text();
+      if (res.status === 400 && /invalid_grant/.test(text)) throw new TokenRevokedError(`EVE refused the login: ${text}`);
+      throw new Error(`EVE token request failed: ${res.status} ${text}`);
+    }
+    return res.json();
+  }
 
+  /** Checks CCP's signature on an access token and returns who it belongs to and what it allows. */
+  async readAccessToken(accessToken) {
     const { payload } = await jwtVerify(accessToken, JWKS, { issuer: ISSUERS, audience: 'EVE Online' });
     if (![].concat(payload.aud).includes(this.clientId)) {
       throw new Error('EVE token was issued to a different application');
@@ -50,13 +61,44 @@ export class EveClient {
       name: payload.name,
       // Changes when the character is transferred to another EVE account.
       ownerHash: payload.owner,
+      // A single scope comes as a string, several as a list.
+      scopes: [].concat(payload.scp ?? []),
+      expiresAt: payload.exp,
     };
   }
 
-  async esi(path, init = {}) {
+  /** Exchanges an SSO code for a token and returns the verified character identity. The token is dropped. */
+  async verifyLogin(code) {
+    const { access_token: accessToken } = await this.tokenRequest({ grant_type: 'authorization_code', code });
+    const { characterId, name, ownerHash } = await this.readAccessToken(accessToken);
+    return { characterId, name, ownerHash };
+  }
+
+  /** Like verifyLogin, but keeps the tokens: for director logins, which the vault stores encrypted. */
+  async exchangeCode(code) {
+    const tokens = await this.tokenRequest({ grant_type: 'authorization_code', code });
+    return { ...(await this.readAccessToken(tokens.access_token)), accessToken: tokens.access_token, refreshToken: tokens.refresh_token };
+  }
+
+  /**
+   * A fresh access token from a refresh token. EVE may hand back a new refresh token, which replaces the
+   * old one, so callers must save refreshToken from the result.
+   */
+  async refresh(refreshToken) {
+    const tokens = await this.tokenRequest({ grant_type: 'refresh_token', refresh_token: refreshToken });
+    return {
+      ...(await this.readAccessToken(tokens.access_token)),
+      accessToken: tokens.access_token,
+      refreshToken: tokens.refresh_token ?? refreshToken,
+    };
+  }
+
+  /** An ESI call. Pass `token` (an access token) for endpoints that need a login. */
+  async esi(path, { token, ...init } = {}) {
+    const auth = token ? { Authorization: `Bearer ${token}` } : {};
     const res = await fetch(`${ESI}${path}`, {
       ...init,
-      headers: { 'User-Agent': this.userAgent, 'Content-Type': 'application/json', ...init.headers },
+      headers: { 'User-Agent': this.userAgent, 'Content-Type': 'application/json', ...auth, ...init.headers },
     });
     if (!res.ok) {
       const err = new Error(`ESI ${path} failed: ${res.status} ${await res.text()}`);

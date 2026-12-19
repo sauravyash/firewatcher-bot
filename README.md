@@ -18,8 +18,9 @@ The main sets their server nickname, and their roles come from their characters'
    ESI call and updates roles. This handles people who leave the corp, and it resets nicknames
    that someone changed by hand.
 
-The bot stores no refresh tokens. Each SSO login is used once, to prove identity, and then
-discarded.
+Verifying stores no refresh tokens. Each `/verify` login is used once, to prove identity, and then
+discarded. The only tokens the bot keeps are [director logins](#director-logins) that directors add on
+purpose, encrypted.
 
 ## Servers and roles
 
@@ -116,6 +117,8 @@ and `corpRoles` need the file.
 | `/timer add <system> <structure> <when> [notes]` | Sov ops | Add a timer to the [board](#sov-alerts-and-timers). `when` is time left (`1d 4h 30m`) or EVE time (`18:30`, `2026-12-10 18:30`). |
 | `/timer list`, `/timer remove <id>` | Sov ops | List timers, or remove one by its board number |
 | `/sov status` | Sov ops | Systems held, lowest ADM, campaigns against you and the next timers |
+| `/esi add` | Directors | Save a [director login](#director-logins) for one of your linked characters |
+| `/esi list`, `/esi remove <character>` | Directors | Your saved director logins (server managers see and can remove everyone's on the server) |
 
 ## Sov alerts and timers
 
@@ -140,6 +143,7 @@ ESI data only, so no director logins are needed:
 | `timerChannelId` (optional) | Where the timer board and timer pings go. Defaults to the alert channel. |
 | `pingRoleId` (optional) | Mentioned on campaigns, lost systems and timer pings. The role must be mentionable, or the bot needs Mention @everyone. |
 | `opsRoleIds` (optional) | Who can use `/timer` and `/sov`. Members with Manage Server always can. |
+| `directorRoleIds` (optional) | Who can add a [director login](#director-logins) with `/esi add`. Defaults to `opsRoleIds`. |
 | `admWarnBelow` (optional) | Warn when a system's ADM falls below this. Default 2; 0 turns it off. |
 
 What it does:
@@ -161,7 +165,39 @@ Changes to the block apply on the next sync. `/timer` and `/sov` are registered 
 before adding the block, since older code rejects the unknown field.
 
 Not covered yet: structure fuel, reinforcement timers from structure notifications, and skyhooks.
-Those need a director's ESI login.
+Those will use [director logins](#director-logins).
+
+### Director logins
+
+Some sov data isn't public: structure notifications (under attack, reinforced, low fuel, skyhooks) and
+each structure's fuel and timers. A director can give the bot a login for one of their characters with
+`/esi add`. It asks for two scopes:
+
+| Scope | Gives | In-game role needed |
+|---|---|---|
+| `esi-characters.read_notifications.v1` | The character's notifications | Director or Station Manager, to receive structure notifications |
+| `esi-corporations.read_structures.v1` | The corp's structures, fuel and timers | Station Manager |
+
+To turn this on:
+
+1. In your EVE application at developers.eveonline.com, enable both scopes (keep `publicData`).
+2. Put a `TOKEN_KEY` in `.env`: 32 random bytes in base64, made with
+   `node -e "console.log(crypto.randomBytes(32).toString('base64'))"`. Keep it only in `.env`. Without it,
+   `/esi` isn't registered.
+3. Optionally list who may add logins in the server's `sov` block as `directorRoleIds`. Empty means
+   the `opsRoleIds`. Members with Manage Server always can.
+4. Restart the bot so `/esi` is registered.
+
+How the logins are kept:
+
+- The character must already be linked to the same Discord account with `/verify`, and from the same
+  EVE account.
+- Refresh tokens are encrypted with AES-256-GCM using `TOKEN_KEY`, so a copy of the database alone
+  is useless. Losing the key only means directors run `/esi add` again.
+- Each new refresh token EVE hands back is saved. The bot checks every login twice a day. One that EVE
+  refuses is marked as stopped and its owner gets a DM.
+- A login is deleted with `/esi remove`, when its character is unlinked, or when the character moves to
+  another Discord account or EVE account.
 
 ## Role manager panel
 
@@ -235,7 +271,8 @@ bot stores, update [src/legal.js](src/legal.js) to match.
    **Manage Roles** and **Manage Nicknames** permissions. In your server settings, drag the bot's
    role **above** the roles it hands out. It can't rename the server owner or anyone above it.
 2. **EVE app:** create an application at <https://developers.eveonline.com/applications> with the
-   `publicData` scope. Set its callback URL to your `EVE_CALLBACK_URL`.
+   `publicData` scope (plus the two [director login](#director-logins) scopes if you want `/esi`).
+   Set its callback URL to your `EVE_CALLBACK_URL`.
 3. **Config:** `cp .env.example .env` and `cp guilds.example.json guilds.json`, then fill
    both in. To get Discord ids, turn on
    Developer Mode in Discord, then right-click a server or role and choose **Copy ID**.

@@ -205,7 +205,7 @@ async function movePanel(channel) {
   await Promise.all(stale.map((m) => m.delete().catch(() => {})));
 }
 
-export async function handleInteraction(interaction, { store, eve, verifier, roleManager, sovWatcher, config }) {
+export async function handleInteraction(interaction, { store, eve, verifier, roleManager, sovWatcher, vault, config }) {
   // The verify button also lives in welcome DMs, where there's no server to check.
   if (interaction.isButton() && interaction.customId === VERIFY_BUTTON) return verifyReply(interaction, store, eve);
 
@@ -221,6 +221,7 @@ export async function handleInteraction(interaction, { store, eve, verifier, rol
   const inThisServer = async (discordId) => Boolean(await verifier.fetchMember(interaction.guildId, discordId));
 
   if (['timer', 'sov'].includes(interaction.commandName)) return sovWatcher.handleInteraction(interaction);
+  if (interaction.commandName === 'esi') return vault.handleInteraction(interaction);
 
   if (interaction.isAutocomplete()) {
     const typed = interaction.options.getFocused().toLowerCase();

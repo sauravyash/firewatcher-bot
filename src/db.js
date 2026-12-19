@@ -17,10 +17,27 @@ CREATE TABLE IF NOT EXISTS characters (
 );
 CREATE INDEX IF NOT EXISTS idx_characters_discord ON characters (discord_id);
 
+-- purpose: 'verify' (link a character) or 'esi' (save a director login). Older databases get the
+-- column from migrate().
 CREATE TABLE IF NOT EXISTS pending_logins (
   state      TEXT PRIMARY KEY,
   discord_id TEXT    NOT NULL,
-  created_at INTEGER NOT NULL
+  created_at INTEGER NOT NULL,
+  purpose    TEXT    NOT NULL DEFAULT 'verify'
+);
+
+-- Director logins: refresh tokens for linked characters, encrypted with TOKEN_KEY (see vault.js). Deleted
+-- with the character, and when it moves to another Discord account or EVE account. status is 'ok' or
+-- 'dead' (EVE stopped accepting it; kept so /esi list can say so until it's re-added or removed).
+CREATE TABLE IF NOT EXISTS esi_tokens (
+  character_id  INTEGER PRIMARY KEY,
+  discord_id    TEXT    NOT NULL,
+  scopes        TEXT    NOT NULL,
+  refresh_token TEXT    NOT NULL,
+  added_at      INTEGER NOT NULL,
+  refreshed_at  INTEGER,
+  status        TEXT    NOT NULL DEFAULT 'ok',
+  last_error    TEXT
 );
 
 -- Role manager: alliances and corps on a server, each optionally tied to a Discord role.
@@ -102,24 +119,33 @@ export class Store {
   constructor(path) {
     this.db = new DatabaseSync(path);
     this.db.exec(SCHEMA);
+    this.migrate();
+  }
+
+  /** Columns added after a table was first created. CREATE TABLE IF NOT EXISTS leaves old tables alone. */
+  migrate() {
+    const columns = (table) => this.db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name);
+    if (!columns('pending_logins').includes('purpose')) {
+      this.db.exec("ALTER TABLE pending_logins ADD COLUMN purpose TEXT NOT NULL DEFAULT 'verify'");
+    }
   }
 
   // --- SSO login state (ties an EVE login back to the Discord user who asked for it) ---
 
-  addPending(state, discordId) {
+  addPending(state, discordId, purpose = 'verify') {
     this.db.prepare('DELETE FROM pending_logins WHERE created_at < ?').run(now() - PENDING_KEEP_SECONDS);
     this.db
-      .prepare('INSERT INTO pending_logins (state, discord_id, created_at) VALUES (?, ?, ?)')
-      .run(state, discordId, now());
+      .prepare('INSERT INTO pending_logins (state, discord_id, created_at, purpose) VALUES (?, ?, ?, ?)')
+      .run(state, discordId, now(), purpose);
   }
 
-  /** Single use: returns the Discord id for a valid state and deletes it. */
+  /** Single use: returns { discordId, purpose } for a valid state and deletes it. */
   popPending(state) {
-    const row = this.db.prepare('SELECT discord_id, created_at FROM pending_logins WHERE state = ?').get(state);
+    const row = this.db.prepare('SELECT discord_id, created_at, purpose FROM pending_logins WHERE state = ?').get(state);
     if (!row) return null;
     this.db.prepare('DELETE FROM pending_logins WHERE state = ?').run(state);
     if (row.created_at < now() - PENDING_TTL_SECONDS) return null;
-    return row.discord_id;
+    return { discordId: row.discord_id, purpose: row.purpose };
   }
 
   // --- Characters ---
@@ -149,6 +175,9 @@ export class Store {
 
   /** Links (or re-links) a character. The first character a user links becomes their main. */
   upsertCharacter({ discordId, characterId, name, ownerHash, corporationId, allianceId }) {
+    // A director login belongs to the Discord and EVE accounts that saved it.
+    const existing = this.getCharacter(characterId);
+    if (existing && (existing.discord_id !== discordId || existing.owner_hash !== ownerHash)) this.removeToken(characterId);
     const hasOtherMain = this.db
       .prepare('SELECT 1 FROM characters WHERE discord_id = ? AND is_main = 1 AND character_id != ?')
       .get(discordId, characterId);
@@ -183,6 +212,7 @@ export class Store {
     const { changes } = this.db
       .prepare('DELETE FROM characters WHERE discord_id = ? AND character_id = ?')
       .run(discordId, characterId);
+    if (changes) this.removeToken(characterId);
     this.ensureMain(discordId);
     return changes > 0;
   }
@@ -359,6 +389,55 @@ export class Store {
       this.db.exec('ROLLBACK');
       throw err;
     }
+  }
+
+  // --- Director logins (values are already encrypted by the vault) ---
+
+  /** Saves or replaces a character's director login, marking it working again. */
+  saveToken({ characterId, discordId, scopes, refreshToken }) {
+    this.db
+      .prepare(
+        `INSERT INTO esi_tokens (character_id, discord_id, scopes, refresh_token, added_at, refreshed_at, status, last_error)
+         VALUES (?, ?, ?, ?, ?, ?, 'ok', NULL)
+         ON CONFLICT (character_id) DO UPDATE SET
+           discord_id = excluded.discord_id, scopes = excluded.scopes, refresh_token = excluded.refresh_token,
+           added_at = excluded.added_at, refreshed_at = excluded.refreshed_at, status = 'ok', last_error = NULL`,
+      )
+      .run(characterId, discordId, scopes.join(' '), refreshToken, now(), now());
+  }
+
+  /** After a refresh: EVE may have issued a new refresh token. */
+  updateTokenSecret(characterId, refreshToken) {
+    this.db
+      .prepare("UPDATE esi_tokens SET refresh_token = ?, refreshed_at = ?, status = 'ok', last_error = NULL WHERE character_id = ?")
+      .run(refreshToken, now(), characterId);
+  }
+
+  markTokenDead(characterId, error) {
+    this.db.prepare("UPDATE esi_tokens SET status = 'dead', last_error = ? WHERE character_id = ?").run(error, characterId);
+  }
+
+  /** With the character's name and owner hash. */
+  token(characterId) {
+    return this.db
+      .prepare(
+        `SELECT t.*, c.name, c.owner_hash, c.corporation_id FROM esi_tokens t
+         JOIN characters c ON c.character_id = t.character_id WHERE t.character_id = ?`,
+      )
+      .get(characterId);
+  }
+
+  tokens() {
+    return this.db
+      .prepare(
+        `SELECT t.*, c.name, c.owner_hash, c.corporation_id FROM esi_tokens t
+         JOIN characters c ON c.character_id = t.character_id ORDER BY c.name COLLATE NOCASE`,
+      )
+      .all();
+  }
+
+  removeToken(characterId) {
+    return this.db.prepare('DELETE FROM esi_tokens WHERE character_id = ?').run(characterId).changes > 0;
   }
 
   // --- Small persistent state ---

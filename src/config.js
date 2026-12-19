@@ -40,7 +40,7 @@ const GUILD_KEYS = [
   'verifyChannelId', 'verifyPanelChannels', 'sov',
 ];
 
-const SOV_KEYS = ['allianceIds', 'alertChannelId', 'timerChannelId', 'pingRoleId', 'opsRoleIds', 'admWarnBelow'];
+const SOV_KEYS = ['allianceIds', 'alertChannelId', 'timerChannelId', 'pingRoleId', 'opsRoleIds', 'directorRoleIds', 'admWarnBelow'];
 
 const DISCORD_ID = /^\d{17,20}$/;
 
@@ -242,6 +242,8 @@ function sovConfig(raw, at, p) {
     pingRoleId: p.discordId(at, raw, 'pingRoleId', { optional: true }),
     // Who can use /timer and /sov. Empty: only members with Manage Server.
     opsRoleIds: p.discordIds(at, raw, 'opsRoleIds'),
+    // Who can add a director login with /esi add. Empty: the opsRoleIds.
+    directorRoleIds: p.discordIds(at, raw, 'directorRoleIds'),
     // Warn when a system's ADM drops below this. 0 turns ADM warnings off.
     admWarnBelow,
   };
@@ -327,6 +329,20 @@ function managerFromEnv(guilds, callbackUrl) {
   };
 }
 
+/**
+ * The key that encrypts director logins (TOKEN_KEY: 32 random bytes in base64), or null to turn them
+ * off. Losing it only means directors have to run /esi add again.
+ */
+function tokenKeyFromEnv() {
+  const value = process.env.TOKEN_KEY;
+  if (!value) return null;
+  const key = Buffer.from(value, 'base64');
+  if (key.length !== 32) {
+    throw new Error('TOKEN_KEY must be 32 random bytes in base64. Make one with: node -e "console.log(crypto.randomBytes(32).toString(\'base64\'))"');
+  }
+  return key;
+}
+
 const guilds = loadGuilds();
 const callbackUrl = required('EVE_CALLBACK_URL');
 
@@ -343,6 +359,7 @@ export const config = {
     callbackUrl,
   },
   contactEmail: required('CONTACT_EMAIL'),
+  tokenKey: tokenKeyFromEnv(),
 
   webPort: Number(process.env.WEB_PORT || 8080),
   dbPath: process.env.DB_PATH || 'firewatcher-bot.db',

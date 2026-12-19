@@ -6,7 +6,7 @@ import { privacyPage, termsPage } from './legal.js';
  * Hosts the EVE SSO callback that finishes a /verify, the role manager panel under /roles, and the
  * Terms of Service and Privacy Policy linked from the Discord application.
  */
-export function startWebServer({ store, eve, verifier, roleManager, config }) {
+export function startWebServer({ store, eve, verifier, roleManager, vault, config }) {
   const callbackPath = new URL(config.eve.callbackUrl).pathname;
 
   const server = http.createServer(async (req, res) => {
@@ -26,14 +26,16 @@ export function startWebServer({ store, eve, verifier, roleManager, config }) {
     const state = url.searchParams.get('state');
     if (!code || !state) return send(res, 400, 'Missing login parameters.');
 
-    const discordId = store.popPending(state);
-    if (!discordId) {
-      return send(res, 400, 'This login link has expired or was already used. Run /verify in Discord again.');
+    const pending = store.popPending(state);
+    if (!pending) {
+      return send(res, 400, 'This login link has expired or was already used. Run the command in Discord again.');
     }
 
     try {
+      // /esi add keeps the token (encrypted); /verify only proves who the character is.
+      if (pending.purpose === 'esi') return send(res, 200, await vault.addFromLogin(pending.discordId, await eve.exchangeCode(code)));
       const login = await eve.verifyLogin(code);
-      send(res, 200, await verifier.linkCharacter(discordId, login));
+      send(res, 200, await verifier.linkCharacter(pending.discordId, login));
     } catch (err) {
       if (err instanceof LinkError) return send(res, 409, err.message);
       console.error('SSO callback failed:', err);

@@ -59,7 +59,8 @@ export const sovCommands = [
   new SlashCommandBuilder()
     .setName('sov')
     .setDescription('Sovereignty overview')
-    .addSubcommand((s) => s.setName('status').setDescription('Holdings, lowest ADM, campaigns and next timers')),
+    .addSubcommand((s) => s.setName('status').setDescription('Holdings, lowest ADM, campaigns and next timers'))
+    .addSubcommand((s) => s.setName('structures').setDescription('Corp structures from director logins, least fuel first')),
 ].map((c) => c.toJSON());
 
 // --- Pure helpers (exported for tests) ---
@@ -182,6 +183,7 @@ export class SovWatcher {
     this.holdings = store.sovHoldings();
     this.campaigns = [];
     this.boards = new Map(); // guildId → last board text, so unchanged boards aren't edited
+    this.structures = null; // the StructureWatcher, for /sov structures (set in index.js)
   }
 
   /** Servers with a "sov" block, read live so guilds.json edits apply on the next sync. */
@@ -429,6 +431,13 @@ export class SovWatcher {
       }
       case 'sov status':
         return interaction.reply({ ...ephemeral, embeds: [this.statusEmbed(g)] });
+      case 'sov structures': {
+        await interaction.deferReply(ephemeral);
+        const lines = this.structures ? await this.structures.statusLines(g) : [];
+        return interaction.editReply(
+          lines.length ? fit(lines, 1900) : 'No structure data yet. A director with Station Manager needs to run `/esi add`.',
+        );
+      }
     }
   }
 

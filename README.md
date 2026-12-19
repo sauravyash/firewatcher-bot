@@ -117,6 +117,7 @@ and `corpRoles` need the file.
 | `/timer add <system> <structure> <when> [notes]` | Sov ops | Add a timer to the [board](#sov-alerts-and-timers). `when` is time left (`1d 4h 30m`) or EVE time (`18:30`, `2026-12-10 18:30`). |
 | `/timer list`, `/timer remove <id>` | Sov ops | List timers, or remove one by its board number |
 | `/sov status` | Sov ops | Systems held, lowest ADM, campaigns against you and the next timers |
+| `/sov structures` | Sov ops | Corp structures seen through [director logins](#director-logins), least fuel first, with any running timer |
 | `/esi add` | Directors | Save a [director login](#director-logins) for one of your linked characters |
 | `/esi list`, `/esi remove <character>` | Directors | Your saved director logins (server managers see and can remove everyone's on the server) |
 
@@ -164,8 +165,22 @@ Changes to the block apply on the next sync. `/timer` and `/sov` are registered 
 **restart the bot after adding a `sov` block to a server for the first time.** Deploy the code
 before adding the block, since older code rejects the unknown field.
 
-Not covered yet: structure fuel, reinforcement timers from structure notifications, and skyhooks.
-Those will use [director logins](#director-logins).
+With [director logins](#director-logins) saved, the bot also posts, to the same alert channel:
+
+- **Structure notifications** (each login read every 10 minutes; several logins in one corp take
+  turns, so news arrives sooner): structures and skyhooks under attack (with shield, armor and hull),
+  shields or armor lost, destroyed, low power, out of reagents, entosis on your sov structures,
+  mercenary dens and customs offices attacked or reinforced. Reinforcements become timers on the board.
+  Each corp notification is reported once even when several directors receive it. Notifications
+  older than 6 hours (a new login's backlog, or the bot was down) still make timers, but aren't
+  announced. Sov hub reinforcements aren't repeated here, since the campaign alerts cover them.
+- **Structure fuel** (every 30 minutes, from the corp's structure list): one warning each at 7, 3 and
+  1 days of fuel left, with a ping at the last one. Refuelling resets the warnings.
+- **Reinforcement timers** from the structure list, for any the notifications missed. When both report
+  the same timer, it appears on the board once.
+
+`/sov structures` lists every structure seen this way, and says which logins can't read structures
+(the character needs Station Manager in game).
 
 ### Director logins
 

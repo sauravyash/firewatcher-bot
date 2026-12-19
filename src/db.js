@@ -98,6 +98,30 @@ CREATE TABLE IF NOT EXISTS sov_holdings (
   vuln_end     TEXT
 );
 
+-- Structure notifications already handled. Several directors in one corp get their own copy of each
+-- corp notification, so the key is built from its content (type, time, structure), not its id.
+CREATE TABLE IF NOT EXISTS seen_notifications (
+  key     TEXT PRIMARY KEY,
+  seen_at INTEGER NOT NULL
+);
+
+-- The last seen Upwell structures of corps with a director login, for fuel warnings, names and
+-- /sov structures. fuel_stage counts the fuel warnings already sent (see structures.js).
+CREATE TABLE IF NOT EXISTS corp_structures (
+  structure_id    INTEGER PRIMARY KEY,
+  corporation_id  INTEGER NOT NULL,
+  alliance_id     INTEGER,
+  name            TEXT,
+  system_id       INTEGER NOT NULL,
+  type_id         INTEGER NOT NULL,
+  fuel_expires    INTEGER,
+  state           TEXT,
+  state_timer_end INTEGER,
+  fuel_stage      INTEGER NOT NULL DEFAULT 0,
+  updated_at      INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_corp_structures_corp ON corp_structures (corporation_id);
+
 -- Small bits of bot state that survive restarts, such as the id of each timer board message.
 CREATE TABLE IF NOT EXISTS bot_state (
   key   TEXT PRIMARY KEY,
@@ -357,6 +381,16 @@ export class Store {
     this.db.prepare('UPDATE timers SET pinged = ? WHERE id = ?').run(pinged, id);
   }
 
+  /** A timer on this server whose source key starts with `prefix`, ending within `window` seconds of endsAt. */
+  timerNear(guildId, prefix, endsAt, window) {
+    return this.db
+      .prepare(
+        `SELECT * FROM timers WHERE guild_id = ? AND substr(source_key, 1, ?) = ? AND abs(ends_at - ?) <= ?
+         ORDER BY abs(ends_at - ?) LIMIT 1`,
+      )
+      .get(guildId, prefix.length, prefix, endsAt, window, endsAt);
+  }
+
   removeTimer(guildId, id) {
     return this.db.prepare('DELETE FROM timers WHERE guild_id = ? AND id = ?').run(guildId, id).changes > 0;
   }
@@ -421,7 +455,7 @@ export class Store {
   token(characterId) {
     return this.db
       .prepare(
-        `SELECT t.*, c.name, c.owner_hash, c.corporation_id FROM esi_tokens t
+        `SELECT t.*, c.name, c.owner_hash, c.corporation_id, c.alliance_id FROM esi_tokens t
          JOIN characters c ON c.character_id = t.character_id WHERE t.character_id = ?`,
       )
       .get(characterId);
@@ -430,7 +464,7 @@ export class Store {
   tokens() {
     return this.db
       .prepare(
-        `SELECT t.*, c.name, c.owner_hash, c.corporation_id FROM esi_tokens t
+        `SELECT t.*, c.name, c.owner_hash, c.corporation_id, c.alliance_id FROM esi_tokens t
          JOIN characters c ON c.character_id = t.character_id ORDER BY c.name COLLATE NOCASE`,
       )
       .all();
@@ -438,6 +472,58 @@ export class Store {
 
   removeToken(characterId) {
     return this.db.prepare('DELETE FROM esi_tokens WHERE character_id = ?').run(characterId).changes > 0;
+  }
+
+  // --- Structure notifications and corp structures ---
+
+  /** Records a notification as handled. True the first time, false if it was seen before. */
+  markNotificationSeen(key) {
+    return this.db.prepare('INSERT OR IGNORE INTO seen_notifications (key, seen_at) VALUES (?, ?)').run(key, now()).changes > 0;
+  }
+
+  pruneNotifications(before) {
+    this.db.prepare('DELETE FROM seen_notifications WHERE seen_at < ?').run(before);
+  }
+
+  corpStructure(structureId) {
+    return this.db.prepare('SELECT * FROM corp_structures WHERE structure_id = ?').get(structureId);
+  }
+
+  corpStructures(corporationId) {
+    return this.db.prepare('SELECT * FROM corp_structures WHERE corporation_id = ?').all(corporationId);
+  }
+
+  /** Structures of corps in these alliances, least fuel first (unfuelled last). */
+  structuresForAlliances(allianceIds) {
+    const ids = [...allianceIds];
+    if (!ids.length) return [];
+    return this.db
+      .prepare(
+        `SELECT * FROM corp_structures WHERE alliance_id IN (${ids.map(() => '?').join(',')})
+         ORDER BY fuel_expires IS NULL, fuel_expires, name`,
+      )
+      .all(...ids);
+  }
+
+  /** Replaces one corp's structures in one transaction. */
+  replaceCorpStructures(corporationId, rows) {
+    const insert = this.db.prepare(
+      `INSERT INTO corp_structures (structure_id, corporation_id, alliance_id, name, system_id, type_id, fuel_expires,
+         state, state_timer_end, fuel_stage, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    );
+    this.db.exec('BEGIN');
+    try {
+      this.db.prepare('DELETE FROM corp_structures WHERE corporation_id = ?').run(corporationId);
+      for (const r of rows) {
+        insert.run(r.structure_id, corporationId, r.alliance_id ?? null, r.name ?? null, r.system_id, r.type_id,
+          r.fuel_expires ?? null, r.state ?? null, r.state_timer_end ?? null, r.fuel_stage ?? 0, now());
+      }
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
   }
 
   // --- Small persistent state ---

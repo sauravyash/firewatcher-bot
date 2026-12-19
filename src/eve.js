@@ -93,8 +93,8 @@ export class EveClient {
     };
   }
 
-  /** An ESI call. Pass `token` (an access token) for endpoints that need a login. */
-  async esi(path, { token, ...init } = {}) {
+  /** An ESI call returning the raw response. Pass `token` (an access token) for endpoints that need a login. */
+  async esiResponse(path, { token, ...init } = {}) {
     const auth = token ? { Authorization: `Bearer ${token}` } : {};
     const res = await fetch(`${ESI}${path}`, {
       ...init,
@@ -105,7 +105,23 @@ export class EveClient {
       err.status = res.status;
       throw err;
     }
-    return res.json();
+    return res;
+  }
+
+  /** An ESI call. Pass `token` (an access token) for endpoints that need a login. */
+  async esi(path, options) {
+    return (await this.esiResponse(path, options)).json();
+  }
+
+  /** Every page of a paged ESI list (ESI says how many in the X-Pages header). */
+  async esiPaged(path, options) {
+    const res = await this.esiResponse(path, options);
+    const rows = await res.json();
+    const pages = Number(res.headers.get('x-pages') ?? 1);
+    for (let page = 2; page <= pages; page++) {
+      rows.push(...(await this.esi(`${path}${path.includes('?') ? '&' : '?'}page=${page}`, options)));
+    }
+    return rows;
   }
 
   /** Bulk corp/alliance lookup with no auth needed. Returns Map<characterId, {corporationId, allianceId}>. */

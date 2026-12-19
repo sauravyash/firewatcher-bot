@@ -15,6 +15,7 @@ import {
 import { RoleManager, manageRolesCommand } from './panel.js';
 import { SovWatcher, sovCommands } from './sov.js';
 import { TokenVault, esiCommands } from './vault.js';
+import { StructureWatcher } from './structures.js';
 
 // GuildMembers (privileged: enable "Server Members Intent" in the Developer Portal) is only for join
 // events. Members are still fetched one at a time over REST when needed. GuildMessages is for the verify
@@ -28,6 +29,7 @@ const verifier = new Verifier({ client, store, eve, config });
 const roleManager = config.manager ? new RoleManager({ client, store, eve, verifier, config }) : null;
 const sovWatcher = new SovWatcher({ client, store, eve, verifier });
 const vault = new TokenVault({ client, store, eve, verifier, key: config.tokenKey });
+sovWatcher.structures = new StructureWatcher({ store, eve, vault, sovWatcher });
 const deps = { store, eve, verifier, roleManager, sovWatcher, vault, config };
 
 client.once(Events.ClientReady, async (c) => {
@@ -58,6 +60,8 @@ client.once(Events.ClientReady, async (c) => {
   sovWatcher.start();
   // Re-checks saved director logins twice a day. Idle without TOKEN_KEY.
   vault.start();
+  // Structure notifications, fuel and reinforcement timers through those logins.
+  sovWatcher.structures.start();
 });
 
 client.on(Events.InteractionCreate, async (interaction) => {

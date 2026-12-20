@@ -1,7 +1,7 @@
 // Terms of Service and Privacy Policy pages, linked from the bot's Discord application settings.
 // Keep the privacy policy in step with what db.js actually stores.
 
-const UPDATED = '19 December 2026';
+const UPDATED = '20 December 2026';
 
 export function termsPage({ contactEmail }) {
   return page('Terms of Service', `
@@ -20,6 +20,8 @@ pages, you agree to these terms.</p>
   <li>Posts sovereignty alerts and timers. Corporation directors can choose to give the bot a "director
     login" for one of their characters, so it can read that character's notifications and the
     corporation's structures for those alerts.</li>
+  <li>Runs a fleet calendar: fleet commanders schedule fleets, and you can say whether you're coming and
+    get a reminder before form-up.</li>
 </ul>
 
 <h2>Your responsibilities</h2>
@@ -77,6 +79,10 @@ removed. The bot keeps as little as it needs to give you the right Discord roles
     sovereignty alerts (for example a structure under attack or low on fuel)</td>
     <td>Until you remove it with <code>/esi remove</code>, unlink the character, or the character moves to
     another Discord or EVE account</td></tr>
+  <tr><td>Your answer (going, maybe or can't make it) to fleets you respond to, and when you answered.
+    For fleet commanders: the fleets you schedule.</td>
+    <td>To show who's coming on the fleet post and to remind those pilots before form-up</td>
+    <td>Deleted 90 days after the fleet</td></tr>
   <tr><td>For server staff using the role manager: your Discord id and display name next to the changes you
     make</td><td>So staff can see who changed what</td><td>Kept with the server's role settings</td></tr>
 </table>

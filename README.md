@@ -120,6 +120,9 @@ and `corpRoles` need the file.
 | `/sov structures` | Sov ops | Corp structures seen through [director logins](#director-logins), least fuel first, with any running timer |
 | `/esi add` | Directors | Save a [director login](#director-logins) for one of your linked characters |
 | `/esi list`, `/esi remove <character>` | Directors | Your saved director logins (server managers see and can remove everyone's on the server) |
+| `/fleet create <name> <when> [type] [doctrine] [formup] [comms] [notes] [fc] [ping]` | FCs | Schedule a fleet in the [fleet calendar](#fleet-calendar) |
+| `/fleet edit <id> ...`, `/fleet cancel <id> [reason]` | FCs, or the fleet's FC | Change or cancel a scheduled fleet. Pilots who RSVP'd going or maybe are told. |
+| `/fleet list` | everyone | Upcoming fleets |
 
 ## Sov alerts and timers
 
@@ -213,6 +216,41 @@ How the logins are kept:
   refuses is marked as stopped and its owner gets a DM.
 - A login is deleted with `/esi remove`, when its character is unlinked, or when the character moves to
   another Discord account or EVE account.
+
+## Fleet calendar
+
+Add a `fleets` block to a server in `guilds.json` to let FCs schedule fleets:
+
+```json
+"fleets": {
+  "channelId": "111111111111111111",
+  "pingRoleId": "222222222222222222",
+  "fcRoleIds": ["333333333333333333"]
+}
+```
+
+| Field | What |
+|---|---|
+| `channelId` | Where fleet posts, reminders and the upcoming fleets board go |
+| `pingRoleId` (optional) | Mentioned when a fleet is posted and when it forms up, unless the FC sets `ping` to false. The role must be mentionable, or the bot needs Mention @everyone. |
+| `fcRoleIds` (optional) | Who can schedule fleets and change or cancel any fleet. Members with Manage Server always can. Whoever made a fleet, or is named as its FC, can change or cancel it too. |
+
+What it does:
+
+- **Fleet posts**: `/fleet create` posts the fleet with its form-up time (in EVE time and the reader's own
+  time), FC, type, doctrine, location and comms, and Going / Maybe / Can't make it buttons. The post lists
+  who answered. Clicking your current answer again takes it back. RSVPs close 2 hours after form-up.
+- **Reminders**: 15 minutes before form-up, and again at form-up, the bot posts a reminder that mentions
+  everyone who said Going or Maybe (up to 50). The form-up reminder also pings `pingRoleId`.
+- **Changes**: `/fleet edit` updates the post. A new time resets the reminders and tells the pilots who
+  RSVP'd. `/fleet cancel` marks the post cancelled, removes the buttons and tells them too.
+- **Upcoming fleets board**: one message in the channel lists the next two weeks of fleets, with links to
+  each post and how many are going. It's edited in place, and pinned if the bot has Pin Messages.
+
+`when` takes EVE time (`18:30` is the next 18:30, or `2026-12-10 18:30`) or time from now (`2h 30m`).
+Fleets and their RSVPs are deleted 90 days after form-up. The bot needs View Channel, Send Messages,
+Embed Links and Read Message History in the channel. `/fleet` is registered at startup, so **restart the
+bot after adding a `fleets` block for the first time**, and deploy the code before adding the block.
 
 ## Role manager panel
 

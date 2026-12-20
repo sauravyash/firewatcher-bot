@@ -1,4 +1,5 @@
 import { EmbedBuilder, MessageFlags, PermissionFlagsBits, SlashCommandBuilder } from 'discord.js';
+import { keepBoard, savedBoard } from './board.js';
 
 // Sov alerts from public ESI data (no tokens): campaigns against our sov structures, systems gained or
 // lost, ADM warnings, and a timer board with pings before each timer.
@@ -16,8 +17,6 @@ const TIMER_RETENTION = 7 * 86400;
 const MIN_SOV_STRUCTURES = 100;
 const BOARD_TITLE = 'Sov timers';
 const BOARD_MAX = 25;
-const UNKNOWN_MESSAGE = 10008;
-const UNKNOWN_CHANNEL = 10003;
 
 const CAMPAIGN_LABELS = {
   tcu_defense: 'TCU',
@@ -158,7 +157,7 @@ function timerLines(timers, now) {
 }
 
 /** Cuts lines to fit an embed description. */
-function fit(lines, max = 4000) {
+export function fit(lines, max = 4000) {
   const out = [];
   let size = 0;
   for (const line of lines) {
@@ -350,35 +349,14 @@ export class SovWatcher {
     const text = timers.length ? timerLines(timers, now).join('\n') : 'No timers. Add one with `/timer add`.';
     const channelId = g.sov.timerChannelId;
     const key = `board:${g.guildId}`;
-    const [savedChannel, savedMessage] = (this.store.getState(key) ?? '/').split('/');
-    if (this.boards.get(g.guildId) === `${channelId}|${text}` && savedChannel === channelId) return;
+    if (this.boards.get(g.guildId) === `${channelId}|${text}` && savedBoard(this.store, key).channelId === channelId) return;
 
     const embed = new EmbedBuilder()
       .setColor(0xe67e22)
       .setTitle(BOARD_TITLE)
       .setDescription(text)
       .setFooter({ text: 'Updated automatically. /timer add to add one, /timer remove to drop one.' });
-    const channel = await this.client.channels.fetch(channelId);
-    let message = null;
-    if (savedChannel === channelId && savedMessage) {
-      try {
-        message = await channel.messages.fetch(savedMessage);
-        await message.edit({ embeds: [embed] });
-      } catch (err) {
-        if (err.code !== UNKNOWN_MESSAGE) throw err;
-        message = null; // someone deleted the board; post a new one
-      }
-    } else if (savedChannel && savedMessage) {
-      // The timer channel changed: tidy up the old board.
-      this.client.channels.fetch(savedChannel)
-        .then((c) => c.messages.delete(savedMessage))
-        .catch((err) => { if (![UNKNOWN_MESSAGE, UNKNOWN_CHANNEL].includes(err.code)) console.warn('Old board not deleted:', err.message); });
-    }
-    if (!message) {
-      message = await channel.send({ embeds: [embed], flags: MessageFlags.SuppressNotifications });
-      message.pin().catch(() => {}); // needs Pin Messages; the board works without it
-      this.store.setState(key, `${channelId}/${message.id}`);
-    }
+    await keepBoard({ client: this.client, store: this.store, key, channelId, payload: { embeds: [embed] } });
     this.boards.set(g.guildId, `${channelId}|${text}`);
   }
 

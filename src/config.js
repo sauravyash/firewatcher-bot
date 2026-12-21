@@ -38,9 +38,12 @@ const GUILD_KEYS = [
   'name', 'verifiedRoleId', 'corpRoles', 'allianceRoles', 'corpMemberRoleId', 'allowedCorporations',
   'allowedAlliances', ...Object.keys(MILITIA_ROLES), 'rolesFrom', 'setNicknames', 'nickFormat',
   'verifyChannelId', 'verifyPanelChannels', 'sov',
+  'mining',
 ];
 
 const SOV_KEYS = ['allianceIds', 'alertChannelId', 'timerChannelId', 'pingRoleId', 'opsRoleIds', 'directorRoleIds', 'admWarnBelow'];
+
+const MINING_KEYS = ['corporationIds', 'channelId', 'moonChannelId', 'pingRoleId', 'monthlyResults', 'top'];
 
 const DISCORD_ID = /^\d{17,20}$/;
 
@@ -212,6 +215,9 @@ function guildConfig(guildId, raw, where, p) {
 
     // Optional: sov alerts and the timer board (see sovConfig).
     sov: sovConfig(raw.sov, `${where} → sov`, p),
+
+    // Optional: mining leaderboard and moon chunk alerts (see miningConfig).
+    mining: miningConfig(raw.mining, `${where} → mining`, p),
   };
 }
 
@@ -246,6 +252,38 @@ function sovConfig(raw, at, p) {
     directorRoleIds: p.discordIds(at, raw, 'directorRoleIds'),
     // Warn when a system's ADM drops below this. 0 turns ADM warnings off.
     admWarnBelow,
+  };
+}
+
+/**
+ * Optional mining leaderboard and moon chunk alerts for a server, from the listed corps' refineries
+ * through director logins. Null when the server has no "mining" block.
+ */
+function miningConfig(raw, at, p) {
+  if (raw == null) return null;
+  if (!p.knownKeys(at, raw, MINING_KEYS)) return null;
+  const corporationIds = p.eveIds(at, raw, 'corporationIds');
+  if (!corporationIds.size) p.add(at, 'list at least one corporation in corporationIds');
+  const channelId = p.discordId(at, raw, 'channelId');
+  if (raw.monthlyResults != null && typeof raw.monthlyResults !== 'boolean') p.add(at, 'monthlyResults must be true or false');
+  let top = 10;
+  if (raw.top != null) {
+    top = raw.top;
+    if (!Number.isInteger(top) || top < 3 || top > 25) p.add(at, 'top must be a whole number from 3 to 25');
+  }
+  return {
+    // Corps whose mining observers and moon extractions to read (EVE ids). A director login from each is needed.
+    corporationIds,
+    // Monthly results go here.
+    channelId,
+    // Moon chunk alerts. Defaults to channelId.
+    moonChannelId: p.discordId(at, raw, 'moonChannelId', { optional: true }) ?? channelId,
+    // Optional: mentioned on moon chunk alerts.
+    pingRoleId: p.discordId(at, raw, 'pingRoleId', { optional: true }),
+    // Post last month's leaderboard on the 1st. Default true.
+    monthlyResults: raw.monthlyResults !== false,
+    // How many miners the leaderboard shows.
+    top,
   };
 }
 

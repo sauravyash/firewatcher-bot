@@ -16,6 +16,7 @@ import { RoleManager, manageRolesCommand } from './panel.js';
 import { SovWatcher, sovCommands } from './sov.js';
 import { TokenVault, esiCommands } from './vault.js';
 import { StructureWatcher } from './structures.js';
+import { MiningWatcher, miningCommands } from './mining.js';
 
 // GuildMembers (privileged: enable "Server Members Intent" in the Developer Portal) is only for join
 // events. Members are still fetched one at a time over REST when needed. GuildMessages is for the verify
@@ -30,7 +31,8 @@ const roleManager = config.manager ? new RoleManager({ client, store, eve, verif
 const sovWatcher = new SovWatcher({ client, store, eve, verifier });
 const vault = new TokenVault({ client, store, eve, verifier, key: config.tokenKey });
 sovWatcher.structures = new StructureWatcher({ store, eve, vault, sovWatcher });
-const deps = { store, eve, verifier, roleManager, sovWatcher, vault, config };
+const mining = new MiningWatcher({ client, store, eve, vault, verifier });
+const deps = { store, eve, verifier, roleManager, sovWatcher, vault, config, mining };
 
 client.once(Events.ClientReady, async (c) => {
   console.log(`Logged in as ${c.user.tag}`);
@@ -42,6 +44,8 @@ client.once(Events.ClientReady, async (c) => {
       const commands = [...commandData];
       if (guildId === config.manager?.guildId) commands.push(manageRolesCommand);
       if (config.guilds.get(guildId).sov) commands.push(...sovCommands, ...(vault.enabled ? esiCommands : []));
+      // /mining on servers with a "mining" block; its data comes through director logins, so it needs TOKEN_KEY.
+      if (config.guilds.get(guildId).mining && vault.enabled) commands.push(...miningCommands);
       await guild.commands.set(commands);
       console.log(`Serving ${guild.name} (${guildId})`);
     } catch (err) {
@@ -62,6 +66,8 @@ client.once(Events.ClientReady, async (c) => {
   vault.start();
   // Structure notifications, fuel and reinforcement timers through those logins.
   sovWatcher.structures.start();
+  // Mining ledger, monthly results and moon chunk alerts through those logins.
+  mining.start();
 });
 
 client.on(Events.InteractionCreate, async (interaction) => {

@@ -12,7 +12,7 @@
     "start": "node --env-file=.env src/index.js",
     "check-config": "node --env-file=.env --input-type=module -e \"await import('./src/config.js'); console.log('Config OK')\"",
     "import-roles": "node --env-file=.env src/import-roles.js",
-    "check": "node --check src/index.js && node --check src/config.js && node --check src/db.js && node --check src/eve.js && node --check src/verifier.js && node --check src/web.js && node --check src/commands.js && node --check src/panel.js && node --check src/legal.js && node --check src/import-roles.js && node --check src/sov.js && node --check src/vault.js && node --check src/structures.js",
+    "check": "node --check src/index.js && node --check src/config.js && node --check src/db.js && node --check src/eve.js && node --check src/verifier.js && node --check src/web.js && node --check src/commands.js && node --check src/panel.js && node --check src/legal.js && node --check src/import-roles.js && node --check src/sov.js && node --check src/vault.js && node --check src/structures.js && node --check src/mining.js && node --check test/mining.test.js",
     "test": "node --test"
   },
   "dependencies": {

@@ -167,8 +167,16 @@ export class Verifier {
         want(roleId, factions.some((f) => side.has(f)));
       }
     }
+    // A role approved through /apply is kept even when a rule above would take it away, such as a panel
+    // entry later pointed at the same role. A grant whose role is gone (removed by staff) has ended.
+    const granted = this.store.grantedRoles(member.guild.id, discordId);
+    for (const id of granted) {
+      if (!member.roles.cache.has(id)) this.store.endGrants(member.guild.id, discordId, id);
+    }
     const add = [...wanted].filter(([id, on]) => on && !member.roles.cache.has(id)).map(([id]) => id);
-    const remove = [...wanted].filter(([id, on]) => !on && member.roles.cache.has(id)).map(([id]) => id);
+    const remove = [...wanted]
+      .filter(([id, on]) => !on && member.roles.cache.has(id) && !granted.has(id))
+      .map(([id]) => id);
     if (add.length) await member.roles.add(add, 'EVE verification');
     if (remove.length) await member.roles.remove(remove, 'EVE verification');
 

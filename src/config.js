@@ -37,12 +37,20 @@ const MILITIA_ROLES = {
 const GUILD_KEYS = [
   'name', 'verifiedRoleId', 'corpRoles', 'allianceRoles', 'corpMemberRoleId', 'allowedCorporations',
   'allowedAlliances', ...Object.keys(MILITIA_ROLES), 'rolesFrom', 'setNicknames', 'nickFormat',
-  'verifyChannelId', 'verifyPanelChannels', 'sov', 'doctrines',
+  'verifyChannelId', 'verifyPanelChannels', 'sov', 'applications', 'fleets', 'mining', 'doctrines',
 ];
 
 const SOV_KEYS = ['allianceIds', 'alertChannelId', 'timerChannelId', 'pingRoleId', 'opsRoleIds', 'directorRoleIds', 'admWarnBelow'];
 
 const DOCTRINE_KEYS = ['viewerRoleIds', 'editorRoleIds'];
+const MINING_KEYS = ['corporationIds', 'channelId', 'moonChannelId', 'pingRoleId', 'monthlyResults', 'top'];
+
+const APPLICATION_KEYS = ['reviewChannelId', 'cooldownDays', 'roles'];
+const APPLICATION_ROLE_KEYS = ['roleId', 'label', 'description', 'questions', 'reviewerRoleIds', 'requirements'];
+const QUESTION_KEYS = ['label', 'placeholder', 'long', 'required'];
+const REQUIREMENT_KEYS = ['verified', 'minCharacters', 'corporations', 'alliances'];
+
+const FLEET_KEYS = ['channelId', 'pingRoleId', 'fcRoleIds'];
 
 const DISCORD_ID = /^\d{17,20}$/;
 
@@ -187,7 +195,7 @@ function guildConfig(guildId, raw, where, p) {
   }
   if (raw.nickFormat != null && typeof raw.nickFormat !== 'string') p.add(where, 'nickFormat must be text');
 
-  return {
+  const guild = {
     guildId,
     name: raw.name || guildId,
 
@@ -215,8 +223,117 @@ function guildConfig(guildId, raw, where, p) {
     // Optional: sov alerts and the timer board (see sovConfig).
     sov: sovConfig(raw.sov, `${where} → sov`, p),
 
+    // Optional: mining leaderboard and moon chunk alerts (see miningConfig).
+    mining: miningConfig(raw.mining, `${where} → mining`, p),
+    // Optional: the fleet calendar (see fleetsConfig).
+    fleets: fleetsConfig(raw.fleets, `${where} → fleets`, p),
     // Optional: the doctrine pages and /doctrines (see doctrinesConfig).
     doctrines: doctrinesConfig(raw.doctrines, `${where} → doctrines`, p),
+  };
+  // Optional: roles members apply for, reviewed by staff. The sync hands out and takes away the
+  // verified, corp and militia roles by itself, so applying for one of those would fight it.
+  const syncedRoles = new Set([guild.verifiedRoleId, ...guild.corpRoles.map((r) => r.roleId), ...guild.militiaRoles.map((r) => r.roleId)]);
+  guild.applications = applicationsConfig(raw.applications, `${where} → applications`, p, syncedRoles);
+  return guild;
+}
+
+/**
+ * Optional role applications for a server: roles members apply for with /apply, and who reviews them.
+ * Null when the server has no "applications" block. Discord's own limits are checked here so a bad
+ * setting shows up at startup rather than as a failed modal: 25 options in a select menu, 5 inputs
+ * in a modal, 45 characters in a modal title or input label.
+ */
+function applicationsConfig(raw, at, p, syncedRoles) {
+  if (raw == null) return null;
+  if (!p.knownKeys(at, raw, APPLICATION_KEYS)) return null;
+  let cooldownDays = 7;
+  if (raw.cooldownDays != null) {
+    cooldownDays = raw.cooldownDays;
+    if (typeof cooldownDays !== 'number' || cooldownDays < 0 || cooldownDays > 365) {
+      p.add(at, 'cooldownDays must be a number of days from 0 (no wait) to 365');
+    }
+  }
+  const roles = [];
+  if (!Array.isArray(raw.roles) || !raw.roles.length) p.add(at, 'roles must be a list with at least one role [ { ... } ]');
+  else if (raw.roles.length > 25) p.add(at, 'at most 25 roles (the most a Discord select menu can show)');
+  const seen = new Map();
+  (Array.isArray(raw.roles) ? raw.roles : []).forEach((r, i) => {
+    const where = `${at} → roles[${i}]${typeof r?.label === 'string' ? ` (${r.label})` : ''}`;
+    if (!p.knownKeys(where, r, APPLICATION_ROLE_KEYS)) return;
+    const roleId = p.discordId(where, r, 'roleId');
+    if (roleId && seen.has(roleId)) p.add(where, `this role is already listed at roles[${seen.get(roleId)}]`);
+    if (roleId) seen.set(roleId, i);
+    if (roleId && syncedRoles.has(roleId)) {
+      p.add(where, 'this role is handed out by verification (verifiedRoleId, corp, alliance or militia roles), so it can\'t also be applied for');
+    }
+    if (typeof r.label !== 'string' || !r.label.trim() || r.label.length > 38) p.add(where, 'label must be text of 1 to 38 characters');
+    if (r.description != null && (typeof r.description !== 'string' || r.description.length > 100)) {
+      p.add(where, 'description must be text of up to 100 characters');
+    }
+    roles.push({
+      roleId,
+      label: typeof r.label === 'string' ? r.label.trim() : '',
+      description: typeof r.description === 'string' ? r.description : '',
+      questions: questionsConfig(r.questions, where, p),
+      // Who can approve or deny. Members with Manage Server always can.
+      reviewerRoleIds: p.discordIds(where, r, 'reviewerRoleIds'),
+      requirements: requirementsConfig(r.requirements, `${where} → requirements`, p),
+    });
+  });
+  return {
+    // Where applications are posted for review.
+    reviewChannelId: p.discordId(at, raw, 'reviewChannelId'),
+    // How long after a denial before the member can apply for the same role again.
+    cooldownDays,
+    roles,
+  };
+}
+
+/** Each question is text, or { label, placeholder, long, required }. */
+function questionsConfig(raw, at, p) {
+  if (!Array.isArray(raw) || raw.length < 1 || raw.length > 5) {
+    p.add(at, 'questions must be a list of 1 to 5 questions (a Discord form holds at most 5)');
+    return [];
+  }
+  return raw.map((q, i) => {
+    const where = `${at} → questions[${i}]`;
+    const question = typeof q === 'string' ? { label: q } : q;
+    if (!p.knownKeys(where, question, QUESTION_KEYS)) return { label: '', placeholder: '', long: true, required: true };
+    if (typeof question.label !== 'string' || !question.label.trim() || question.label.length > 45) {
+      p.add(where, 'label must be text of 1 to 45 characters');
+    }
+    if (question.placeholder != null && (typeof question.placeholder !== 'string' || question.placeholder.length > 100)) {
+      p.add(where, 'placeholder must be text of up to 100 characters');
+    }
+    for (const key of ['long', 'required']) {
+      if (question[key] != null && typeof question[key] !== 'boolean') p.add(where, `${key} must be true or false`);
+    }
+    return {
+      label: String(question.label ?? '').trim(),
+      placeholder: question.placeholder ?? '',
+      // A multi-line box. Short answers are one line.
+      long: question.long !== false,
+      required: question.required !== false,
+    };
+  });
+}
+
+/** What an applicant must meet before the form opens. No block: anyone can apply. */
+function requirementsConfig(raw, at, p) {
+  const none = { verified: false, minCharacters: 0, corporations: new Set(), alliances: new Set() };
+  if (raw == null) return none;
+  if (!p.knownKeys(at, raw, REQUIREMENT_KEYS)) return none;
+  if (raw.verified != null && typeof raw.verified !== 'boolean') p.add(at, 'verified must be true or false');
+  const minCharacters = raw.minCharacters ?? 0;
+  if (!Number.isInteger(minCharacters) || minCharacters < 0 || minCharacters > 50) {
+    p.add(at, 'minCharacters must be a whole number from 0 to 50');
+  }
+  return {
+    verified: raw.verified === true,
+    minCharacters: Number.isInteger(minCharacters) ? minCharacters : 0,
+    // At least one linked character in one of these. Neither listed: any corp or alliance.
+    corporations: p.eveIds(at, raw, 'corporations'),
+    alliances: p.eveIds(at, raw, 'alliances'),
   };
 }
 
@@ -268,6 +385,52 @@ function sovConfig(raw, at, p) {
     directorRoleIds: p.discordIds(at, raw, 'directorRoleIds'),
     // Warn when a system's ADM drops below this. 0 turns ADM warnings off.
     admWarnBelow,
+  };
+}
+
+/**
+ * Optional mining leaderboard and moon chunk alerts for a server, from the listed corps' refineries
+ * through director logins. Null when the server has no "mining" block.
+ */
+function miningConfig(raw, at, p) {
+  if (raw == null) return null;
+  if (!p.knownKeys(at, raw, MINING_KEYS)) return null;
+  const corporationIds = p.eveIds(at, raw, 'corporationIds');
+  if (!corporationIds.size) p.add(at, 'list at least one corporation in corporationIds');
+  const channelId = p.discordId(at, raw, 'channelId');
+  if (raw.monthlyResults != null && typeof raw.monthlyResults !== 'boolean') p.add(at, 'monthlyResults must be true or false');
+  let top = 10;
+  if (raw.top != null) {
+    top = raw.top;
+    if (!Number.isInteger(top) || top < 3 || top > 25) p.add(at, 'top must be a whole number from 3 to 25');
+  }
+  return {
+    // Corps whose mining observers and moon extractions to read (EVE ids). A director login from each is needed.
+    corporationIds,
+    // Monthly results go here.
+    channelId,
+    // Moon chunk alerts. Defaults to channelId.
+    moonChannelId: p.discordId(at, raw, 'moonChannelId', { optional: true }) ?? channelId,
+    // Optional: mentioned on moon chunk alerts.
+    pingRoleId: p.discordId(at, raw, 'pingRoleId', { optional: true }),
+    // Post last month's leaderboard on the 1st. Default true.
+    monthlyResults: raw.monthlyResults !== false,
+    // How many miners the leaderboard shows.
+    top,
+  };
+}
+
+/** Optional fleet calendar for a server. Null when the server has no "fleets" block. */
+function fleetsConfig(raw, at, p) {
+  if (raw == null) return null;
+  if (!p.knownKeys(at, raw, FLEET_KEYS)) return null;
+  return {
+    // Fleet posts with RSVP buttons, reminders, and the pinned "Upcoming fleets" board.
+    channelId: p.discordId(at, raw, 'channelId'),
+    // Optional: mentioned when a fleet is posted and when it forms up, unless the FC turns the ping off.
+    pingRoleId: p.discordId(at, raw, 'pingRoleId', { optional: true }),
+    // Who can schedule fleets and change any fleet. Empty: only members with Manage Server.
+    fcRoleIds: p.discordIds(at, raw, 'fcRoleIds'),
   };
 }
 

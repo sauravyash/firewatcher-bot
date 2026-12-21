@@ -122,6 +122,78 @@ CREATE TABLE IF NOT EXISTS corp_structures (
 );
 CREATE INDEX IF NOT EXISTS idx_corp_structures_corp ON corp_structures (corporation_id);
 
+-- Mining from the corp mining observers (refineries), read through director logins (see mining.js). One
+-- row per observer, character, ore type and day: ESI reports a running total for the day, so a later read
+-- replaces the quantity. corporation_id is the corp that owns the observer. isk is quantity times the
+-- type's price when the row was last written (NULL until a price is known).
+CREATE TABLE IF NOT EXISTS mining_ledger (
+  observer_id             INTEGER NOT NULL,
+  character_id            INTEGER NOT NULL,
+  type_id                 INTEGER NOT NULL,
+  day                     TEXT    NOT NULL,
+  corporation_id          INTEGER NOT NULL,
+  recorded_corporation_id INTEGER,
+  quantity                INTEGER NOT NULL,
+  isk                     REAL,
+  updated_at              INTEGER NOT NULL,
+  PRIMARY KEY (observer_id, character_id, type_id, day)
+);
+CREATE INDEX IF NOT EXISTS idx_mining_ledger_day ON mining_ledger (day);
+
+-- ESI /markets/prices, refreshed with the mining poll. price is adjusted_price, or average_price when
+-- CCP has no adjusted price for the type.
+CREATE TABLE IF NOT EXISTS market_prices (
+  type_id    INTEGER PRIMARY KEY,
+  price      REAL    NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+-- Moon extractions of corps in a mining block. notified counts the alerts already sent (heads-up, arrival).
+CREATE TABLE IF NOT EXISTS moon_extractions (
+  structure_id   INTEGER NOT NULL,
+  chunk_arrival  INTEGER NOT NULL,
+  corporation_id INTEGER NOT NULL,
+  moon_id        INTEGER NOT NULL,
+  started_at     INTEGER NOT NULL,
+  natural_decay  INTEGER NOT NULL,
+  notified       INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (structure_id, chunk_arrival)
+);
+
+-- Scheduled fleets. reminded counts the reminders already sent; status is 'scheduled' or 'cancelled'.
+-- channel_id/message_id point at the fleet's post, which carries the RSVP buttons.
+CREATE TABLE IF NOT EXISTS fleets (
+  id            INTEGER PRIMARY KEY,
+  guild_id      TEXT    NOT NULL,
+  name          TEXT    NOT NULL,
+  type          TEXT    NOT NULL,
+  starts_at     INTEGER NOT NULL,
+  doctrine      TEXT    NOT NULL DEFAULT '',
+  formup        TEXT    NOT NULL DEFAULT '',
+  comms         TEXT    NOT NULL DEFAULT '',
+  notes         TEXT    NOT NULL DEFAULT '',
+  fc_id         TEXT    NOT NULL,
+  ping          INTEGER NOT NULL DEFAULT 1,
+  status        TEXT    NOT NULL DEFAULT 'scheduled',
+  cancel_reason TEXT    NOT NULL DEFAULT '',
+  channel_id    TEXT,
+  message_id    TEXT,
+  reminded      INTEGER NOT NULL DEFAULT 0,
+  created_by    TEXT    NOT NULL,
+  created_at    INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_fleets_guild_start ON fleets (guild_id, starts_at);
+
+-- Who said they're coming to a fleet: status is 'yes', 'maybe' or 'no'. Foreign keys are off in this
+-- database, so the store deletes these along with their fleet.
+CREATE TABLE IF NOT EXISTS fleet_rsvps (
+  fleet_id   INTEGER NOT NULL,
+  discord_id TEXT    NOT NULL,
+  status     TEXT    NOT NULL,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (fleet_id, discord_id)
+);
+
 -- Small bits of bot state that survive restarts, such as the id of each timer board message.
 CREATE TABLE IF NOT EXISTS bot_state (
   key   TEXT PRIMARY KEY,
@@ -169,6 +241,29 @@ CREATE TABLE IF NOT EXISTS doctrine_fits (
   updated_by_name TEXT    NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_doctrine_fits_doctrine ON doctrine_fits (doctrine_id);
+
+-- Role applications (see applications.js). answers is JSON [{ question, answer }]. A pending one blocks
+-- another for the same role. An approved one is a grant once granted_at is set (the role was actually
+-- added), until ended_at (the member no longer had the role); the verifier's role sync never takes away
+-- a role that's under a grant.
+CREATE TABLE IF NOT EXISTS applications (
+  id                INTEGER PRIMARY KEY,
+  guild_id          TEXT    NOT NULL,
+  discord_id        TEXT    NOT NULL,
+  role_id           TEXT    NOT NULL,
+  answers           TEXT    NOT NULL,
+  status            TEXT    NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'denied')),
+  created_at        INTEGER NOT NULL,
+  review_channel_id TEXT,
+  review_message_id TEXT,
+  decided_by        TEXT,
+  decided_at        INTEGER,
+  reason            TEXT,
+  granted_at        INTEGER,
+  ended_at          INTEGER
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_applications_pending ON applications (guild_id, discord_id, role_id) WHERE status = 'pending';
+CREATE INDEX IF NOT EXISTS idx_applications_member ON applications (guild_id, discord_id);
 `;
 
 const now = () => Math.floor(Date.now() / 1000);
@@ -659,6 +754,310 @@ export class Store {
     this.db.prepare('UPDATE doctrines SET updated_at = ?, updated_by = ?, updated_by_name = ? WHERE id = ?').run(now(), actor.id, actor.name, id);
   }
 
+  // --- Mining ledger, prices and moon extractions (see mining.js) ---
+
+  /** Replaces the market price list in one transaction. rows: [{ type_id, price }]. */
+  replacePrices(rows) {
+    const insert = this.db.prepare(
+      'INSERT INTO market_prices (type_id, price, updated_at) VALUES (?, ?, ?) ON CONFLICT (type_id) DO UPDATE SET price = excluded.price, updated_at = excluded.updated_at',
+    );
+    inTransaction(this.db, () => {
+      for (const r of rows) insert.run(r.type_id, r.price, now());
+    });
+  }
+
+  /** Map<typeId, price> for the given types (all of them with no argument). */
+  prices(typeIds) {
+    const rows = this.db.prepare('SELECT type_id, price FROM market_prices').all();
+    const all = new Map(rows.map((r) => [r.type_id, r.price]));
+    return typeIds ? new Map(typeIds.filter((id) => all.has(id)).map((id) => [id, all.get(id)])) : all;
+  }
+
+  /**
+   * Saves ledger rows from one observer. A row seen before has its quantity replaced, since ESI reports
+   * a running total for each day. Its value is only redone when the quantity changes, so a finished day
+   * keeps the price from around when it was mined. Returns how many rows were new or changed.
+   */
+  saveMiningRows(observerId, corporationId, rows) {
+    const prices = this.prices([...new Set(rows.map((r) => r.type_id))]);
+    const upsert = this.db.prepare(
+      `INSERT INTO mining_ledger (observer_id, character_id, type_id, day, corporation_id, recorded_corporation_id, quantity, isk, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT (observer_id, character_id, type_id, day) DO UPDATE SET
+         quantity = excluded.quantity, isk = excluded.isk, recorded_corporation_id = excluded.recorded_corporation_id,
+         updated_at = excluded.updated_at
+       WHERE quantity != excluded.quantity OR (isk IS NULL AND excluded.isk IS NOT NULL)`,
+    );
+    let changed = 0;
+    inTransaction(this.db, () => {
+      for (const r of rows) {
+        const price = prices.get(r.type_id);
+        changed += upsert.run(observerId, r.character_id, r.type_id, r.day, corporationId, r.recorded_corporation_id ?? null,
+          r.quantity, price == null ? null : r.quantity * price, now()).changes;
+      }
+    });
+    return changed;
+  }
+
+  /** Values ledger rows that had no price when they were saved. */
+  priceUnvaluedMining() {
+    this.db.exec(
+      `UPDATE mining_ledger SET isk = quantity * (SELECT price FROM market_prices p WHERE p.type_id = mining_ledger.type_id)
+       WHERE isk IS NULL AND type_id IN (SELECT type_id FROM market_prices)`,
+    );
+  }
+
+  pruneMining(beforeDay) {
+    this.db.prepare('DELETE FROM mining_ledger WHERE day < ?').run(beforeDay);
+  }
+
+  /**
+   * ISK mined at the given corps' observers from day `from` up to (not including) `to`, best first. Linked
+   * characters are summed per Discord member; others stand alone. Days are YYYY-MM-DD, null for no limit.
+   */
+  miningTotals(corporationIds, from, to) {
+    const ids = [...corporationIds];
+    if (!ids.length) return [];
+    return this.db
+      .prepare(
+        `SELECT c.discord_id, CASE WHEN c.discord_id IS NULL THEN l.character_id END AS character_id,
+                SUM(IFNULL(l.isk, 0)) AS isk, SUM(l.quantity) AS quantity, COUNT(DISTINCT l.character_id) AS characters
+         FROM mining_ledger l LEFT JOIN characters c ON c.character_id = l.character_id
+         WHERE l.corporation_id IN (${ids.map(() => '?').join(',')}) AND l.day >= IFNULL(?, '') AND l.day < IFNULL(?, '9999')
+         GROUP BY IFNULL('d' || c.discord_id, 'c' || l.character_id)
+         ORDER BY isk DESC, quantity DESC`,
+      )
+      .all(...ids, from ?? null, to ?? null);
+  }
+
+  moonExtractions(corporationIds) {
+    const ids = [...corporationIds];
+    if (!ids.length) return [];
+    return this.db
+      .prepare(`SELECT * FROM moon_extractions WHERE corporation_id IN (${ids.map(() => '?').join(',')}) ORDER BY chunk_arrival`)
+      .all(...ids);
+  }
+
+  /**
+   * Saves one corp's current extractions, keeping what was already sent for each. Extractions gone from
+   * the list before their chunk arrived were cancelled and are dropped. Ones whose chunk already arrived
+   * stay until their alerts are sent, since ESI drops an extraction once its chunk is in.
+   */
+  saveMoonExtractions(corporationId, rows, at = now()) {
+    const upsert = this.db.prepare(
+      `INSERT INTO moon_extractions (structure_id, chunk_arrival, corporation_id, moon_id, started_at, natural_decay)
+       VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT (structure_id, chunk_arrival) DO UPDATE SET moon_id = excluded.moon_id, natural_decay = excluded.natural_decay`,
+    );
+    inTransaction(this.db, () => {
+      const keep = new Set(rows.map((r) => `${r.structure_id}:${r.chunk_arrival}`));
+      for (const old of this.moonExtractions([corporationId])) {
+        if (old.chunk_arrival > at && !keep.has(`${old.structure_id}:${old.chunk_arrival}`)) {
+          this.db.prepare('DELETE FROM moon_extractions WHERE structure_id = ? AND chunk_arrival = ?').run(old.structure_id, old.chunk_arrival);
+        }
+      }
+      for (const r of rows) upsert.run(r.structure_id, r.chunk_arrival, corporationId, r.moon_id, r.started_at, r.natural_decay);
+    });
+  }
+
+  setMoonNotified(structureId, chunkArrival, notified) {
+    this.db.prepare('UPDATE moon_extractions SET notified = ? WHERE structure_id = ? AND chunk_arrival = ?').run(notified, structureId, chunkArrival);
+  }
+
+  pruneMoonExtractions(before) {
+    this.db.prepare('DELETE FROM moon_extractions WHERE natural_decay < ?').run(before);
+  }
+
+  // --- Role applications ---
+
+  /** Saves a new pending application, or returns null if one for this role is already pending. */
+  addApplication(guildId, discordId, roleId, answers) {
+    const { changes, lastInsertRowid } = this.db
+      .prepare(
+        `INSERT INTO applications (guild_id, discord_id, role_id, answers, created_at) VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT DO NOTHING`,
+      )
+      .run(guildId, discordId, roleId, JSON.stringify(answers), now());
+    return changes ? this.application(guildId, Number(lastInsertRowid)) : null;
+  }
+
+  /** With answers parsed. */
+  application(guildId, id) {
+    const row = this.db.prepare('SELECT * FROM applications WHERE guild_id = ? AND id = ?').get(guildId, id);
+    return row ? { ...row, answers: JSON.parse(row.answers) } : null;
+  }
+
+  /** Newest first. Filters: status, discordId. */
+  applications(guildId, { status, discordId, limit = 25 } = {}) {
+    return this.db
+      .prepare(
+        `SELECT * FROM applications WHERE guild_id = ? AND (? IS NULL OR status = ?) AND (? IS NULL OR discord_id = ?)
+         ORDER BY id DESC LIMIT ?`,
+      )
+      .all(guildId, status ?? null, status ?? null, discordId ?? null, discordId ?? null, limit)
+      .map((row) => ({ ...row, answers: JSON.parse(row.answers) }));
+  }
+
+  pendingApplication(guildId, discordId, roleId) {
+    return this.db
+      .prepare("SELECT * FROM applications WHERE guild_id = ? AND discord_id = ? AND role_id = ? AND status = 'pending'")
+      .get(guildId, discordId, roleId);
+  }
+
+  /** The member's latest denial for this role, for the cooldown. */
+  lastDenial(guildId, discordId, roleId) {
+    return this.db
+      .prepare(
+        `SELECT * FROM applications WHERE guild_id = ? AND discord_id = ? AND role_id = ? AND status = 'denied'
+         ORDER BY decided_at DESC LIMIT 1`,
+      )
+      .get(guildId, discordId, roleId);
+  }
+
+  /** Forgets an application whose review message couldn't be posted. */
+  removeApplication(guildId, id) {
+    this.db.prepare('DELETE FROM applications WHERE guild_id = ? AND id = ?').run(guildId, id);
+  }
+
+  setReviewMessage(id, channelId, messageId) {
+    this.db.prepare('UPDATE applications SET review_channel_id = ?, review_message_id = ? WHERE id = ?').run(channelId, messageId, id);
+  }
+
+  /**
+   * Moves a pending application to 'approved' or 'denied'. Only the first of two reviewers clicking at
+   * once wins: false means it was no longer pending.
+   */
+  decideApplication(guildId, id, status, deciderId, reason = null) {
+    return this.db
+      .prepare(
+        `UPDATE applications SET status = ?, decided_by = ?, decided_at = ?, reason = ?
+         WHERE guild_id = ? AND id = ? AND status = 'pending'`,
+      )
+      .run(status, deciderId, now(), reason, guildId, id).changes > 0;
+  }
+
+  /** Puts an approval back to pending when the role couldn't be added. */
+  reopenApplication(guildId, id) {
+    this.db
+      .prepare(
+        `UPDATE applications SET status = 'pending', decided_by = NULL, decided_at = NULL, reason = NULL
+         WHERE guild_id = ? AND id = ? AND status = 'approved' AND granted_at IS NULL`,
+      )
+      .run(guildId, id);
+  }
+
+  /** The role was added: from now on the role sync leaves it alone. */
+  markGranted(guildId, id) {
+    this.db.prepare("UPDATE applications SET granted_at = ? WHERE guild_id = ? AND id = ? AND status = 'approved'").run(now(), guildId, id);
+  }
+
+  /** Role ids this member holds through an approved application on this server. */
+  grantedRoles(guildId, discordId) {
+    const rows = this.db
+      .prepare(
+        `SELECT DISTINCT role_id FROM applications WHERE guild_id = ? AND discord_id = ? AND status = 'approved'
+           AND granted_at IS NOT NULL AND ended_at IS NULL`,
+      )
+      .all(guildId, discordId);
+    return new Set(rows.map((r) => r.role_id));
+  }
+
+  /** The member no longer has the role (staff removed it, or they left): the grant is over. */
+  endGrants(guildId, discordId, roleId) {
+    this.db
+      .prepare(
+        `UPDATE applications SET ended_at = ? WHERE guild_id = ? AND discord_id = ? AND role_id = ?
+           AND status = 'approved' AND granted_at IS NOT NULL AND ended_at IS NULL`,
+      )
+      .run(now(), guildId, discordId, roleId);
+  }
+
+  // --- Fleet calendar ---
+
+  addFleet(guildId, { name, type, startsAt, doctrine, formup, comms, notes, fcId, ping, createdBy }) {
+    const { lastInsertRowid } = this.db
+      .prepare(
+        `INSERT INTO fleets (guild_id, name, type, starts_at, doctrine, formup, comms, notes, fc_id, ping, created_by, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(guildId, name, type, startsAt, doctrine, formup, comms, notes, fcId, ping ? 1 : 0, createdBy, now());
+    return this.fleet(guildId, Number(lastInsertRowid));
+  }
+
+  fleet(guildId, id) {
+    return this.db.prepare('SELECT * FROM fleets WHERE guild_id = ? AND id = ?').get(guildId, id);
+  }
+
+  /** Scheduled (not cancelled) fleets forming up at or after `since`, soonest first. */
+  upcomingFleets(guildId, since) {
+    return this.db
+      .prepare("SELECT * FROM fleets WHERE guild_id = ? AND status = 'scheduled' AND starts_at >= ? ORDER BY starts_at, id")
+      .all(guildId, since);
+  }
+
+  /** Changes the given columns. A new start time resets the reminders. */
+  updateFleet(guildId, id, fields) {
+    const allowed = ['name', 'doctrine', 'formup', 'comms', 'notes', 'fc_id', 'starts_at'];
+    const cols = Object.keys(fields).filter((c) => allowed.includes(c));
+    if (cols.length) {
+      const reset = cols.includes('starts_at') ? ', reminded = 0' : '';
+      this.db
+        .prepare(`UPDATE fleets SET ${cols.map((c) => `${c} = ?`).join(', ')}${reset} WHERE guild_id = ? AND id = ?`)
+        .run(...cols.map((c) => fields[c]), guildId, id);
+    }
+    return this.fleet(guildId, id);
+  }
+
+  setFleetMessage(id, channelId, messageId) {
+    this.db.prepare('UPDATE fleets SET channel_id = ?, message_id = ? WHERE id = ?').run(channelId, messageId, id);
+    return this.db.prepare('SELECT * FROM fleets WHERE id = ?').get(id);
+  }
+
+  setFleetReminded(id, reminded) {
+    this.db.prepare('UPDATE fleets SET reminded = ? WHERE id = ?').run(reminded, id);
+  }
+
+  cancelFleet(guildId, id, reason) {
+    this.db.prepare("UPDATE fleets SET status = 'cancelled', cancel_reason = ? WHERE guild_id = ? AND id = ?").run(reason, guildId, id);
+    return this.fleet(guildId, id);
+  }
+
+  removeFleet(guildId, id) {
+    this.db.prepare('DELETE FROM fleet_rsvps WHERE fleet_id IN (SELECT id FROM fleets WHERE guild_id = ? AND id = ?)').run(guildId, id);
+    this.db.prepare('DELETE FROM fleets WHERE guild_id = ? AND id = ?').run(guildId, id);
+  }
+
+  /** Forgets fleets (and their RSVPs) that formed up before `before`. */
+  pruneFleets(before) {
+    this.db.prepare('DELETE FROM fleet_rsvps WHERE fleet_id IN (SELECT id FROM fleets WHERE starts_at < ?)').run(before);
+    this.db.prepare('DELETE FROM fleets WHERE starts_at < ?').run(before);
+  }
+
+  rsvps(fleetId) {
+    return this.db.prepare('SELECT * FROM fleet_rsvps WHERE fleet_id = ?').all(fleetId);
+  }
+
+  rsvp(fleetId, discordId) {
+    return this.db.prepare('SELECT * FROM fleet_rsvps WHERE fleet_id = ? AND discord_id = ?').get(fleetId, discordId);
+  }
+
+  rsvpCount(fleetId, status) {
+    return this.db.prepare('SELECT count(*) AS n FROM fleet_rsvps WHERE fleet_id = ? AND status = ?').get(fleetId, status).n;
+  }
+
+  setRsvp(fleetId, discordId, status) {
+    this.db
+      .prepare(
+        `INSERT INTO fleet_rsvps (fleet_id, discord_id, status, updated_at) VALUES (?, ?, ?, ?)
+         ON CONFLICT (fleet_id, discord_id) DO UPDATE SET status = excluded.status, updated_at = excluded.updated_at`,
+      )
+      .run(fleetId, discordId, status, now());
+  }
+
+  removeRsvp(fleetId, discordId) {
+    this.db.prepare('DELETE FROM fleet_rsvps WHERE fleet_id = ? AND discord_id = ?').run(fleetId, discordId);
+  }
+
   // --- Small persistent state ---
 
   getState(key) {
@@ -669,5 +1068,17 @@ export class Store {
     this.db
       .prepare('INSERT INTO bot_state (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value')
       .run(key, value);
+  }
+}
+
+/** Runs fn inside BEGIN/COMMIT, rolling back if it throws. */
+function inTransaction(db, fn) {
+  db.exec('BEGIN');
+  try {
+    fn();
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
   }
 }

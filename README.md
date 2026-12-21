@@ -121,6 +121,14 @@ and `corpRoles` need the file.
 | `/esi add` | Directors | Save a [director login](#director-logins) for one of your linked characters |
 | `/esi list`, `/esi remove <character>` | Directors | Your saved director logins (server managers see and can remove everyone's on the server) |
 | `/doctrines` | Members | A private sign-in link to the [doctrine pages](#doctrines) |
+| `/mining top [period]` | Corp members | The [mining leaderboard](#mining-leaderboard-and-moon-chunks) by ISK: this month (default), last month or all time |
+| `/mining moons` | Corp members | Moon chunks on their way, and any director login that can't read mining data |
+| `/apply` | everyone | Apply for one of the server's [application roles](#role-applications) |
+| `/applications list [status] [member]` | Reviewers | Recent applications for the roles you review (default: pending), with links to their review messages |
+| `/applications post-panel` | Manage Server | Post an "Apply for a role" panel in the current channel |
+| `/fleet create <name> <when> [type] [doctrine] [formup] [comms] [notes] [fc] [ping]` | FCs | Schedule a fleet in the [fleet calendar](#fleet-calendar) |
+| `/fleet edit <id> ...`, `/fleet cancel <id> [reason]` | FCs, or the fleet's FC | Change or cancel a scheduled fleet. Pilots who RSVP'd going or maybe are told. |
+| `/fleet list` | everyone | Upcoming fleets |
 
 ## Sov alerts and timers
 
@@ -185,18 +193,21 @@ With [director logins](#director-logins) saved, the bot also posts, to the same 
 
 ### Director logins
 
-Some sov data isn't public: structure notifications (under attack, reinforced, low fuel, skyhooks) and
-each structure's fuel and timers. A director can give the bot a login for one of their characters with
-`/esi add`. It asks for two scopes:
+Some sov data isn't public: structure notifications (under attack, reinforced, low fuel, skyhooks),
+each structure's fuel and timers, and the corp's mining records. A director can give the bot a login for
+one of their characters with `/esi add`. It asks for three scopes:
 
 | Scope | Gives | In-game role needed |
 |---|---|---|
 | `esi-characters.read_notifications.v1` | The character's notifications | Director or Station Manager, to receive structure notifications |
 | `esi-corporations.read_structures.v1` | The corp's structures, fuel and timers | Station Manager |
+| `esi-industry.read_corporation_mining.v1` | The corp's refinery mining ledger, and its moon extractions | Accountant (ledger), Station Manager (extractions) |
 
 To turn this on:
 
-1. In your EVE application at developers.eveonline.com, enable both scopes (keep `publicData`).
+1. In your EVE application at developers.eveonline.com, enable all three scopes (keep `publicData`).
+   Do this **before** deploying a version that asks for a new scope: EVE refuses a login that asks for
+   a scope the application doesn't have, so `/esi add` would fail for everyone.
 2. Put a `TOKEN_KEY` in `.env`: 32 random bytes in base64, made with
    `node -e "console.log(crypto.randomBytes(32).toString('base64'))"`. Keep it only in `.env`. Without it,
    `/esi` isn't registered.
@@ -214,6 +225,163 @@ How the logins are kept:
   refuses is marked as stopped and its owner gets a DM.
 - A login is deleted with `/esi remove`, when its character is unlinked, or when the character moves to
   another Discord account or EVE account.
+- Each login remembers the scopes it was saved with, and each feature only uses logins that have its
+  scope. A login saved before a scope was added keeps working for everything else; run `/esi add` again
+  with that character to add the new one. `/mining moons` lists logins that need this.
+
+## Mining leaderboard and moon chunks
+
+Add a `mining` block to a server in `guilds.json` to rank miners by the ISK value of what they mined at
+your corps' refineries, post the results each month, and alert when moon chunks arrive. It reads the corp
+mining observers through [director logins](#director-logins), so each listed corp needs a working login
+with the mining scope, from a character with **Accountant** (the ledger) and **Station Manager** (moon
+extractions) in game.
+
+```json
+"mining": {
+  "corporationIds": [98817602],
+  "channelId": "111111111111111111",
+  "moonChannelId": "222222222222222222",
+  "pingRoleId": "333333333333333333",
+  "monthlyResults": true,
+  "top": 10
+}
+```
+
+| Field | What |
+|---|---|
+| `corporationIds` | Corps whose refineries to read (EVE ids) |
+| `channelId` | Where the monthly results go |
+| `moonChannelId` (optional) | Where moon chunk alerts go. Defaults to `channelId`. |
+| `pingRoleId` (optional) | Mentioned on moon chunk alerts |
+| `monthlyResults` (optional) | Post last month's top miners on the 1st. Default `true`. |
+| `top` (optional) | How many miners the leaderboard shows, 3 to 25. Default 10. |
+
+What it does:
+
+- **Ledger** (every hour, ESI's cache time): every refinery's mining record, one row per character, ore
+  and day. ESI keeps 30 days, so the bot keeps its own copy, for about 13 months. Rows are deduped on
+  refinery, character, ore and day; a day that's still going has its total updated.
+- **Value**: each ore is valued per unit at CCP's `adjusted_price` from `/markets/prices/` (moon ores at
+  their own price), falling back to `average_price` for the few types without one. The adjusted price is
+  smoothed over weeks of trades, so a single odd order can't move the board. A day's value is fixed once
+  its total stops changing.
+- **Leaderboard**: linked characters are added up per Discord member; characters nobody linked are listed
+  by name. Only members with a linked character in one of the listed corps (and server managers) can run
+  `/mining`.
+- **Monthly results**: posted to `channelId` 12 hours into the new month (EVE time), so late mining on
+  the last day is in, and only after a fresh ledger read. The first month after setup is skipped, since
+  it's only partly recorded.
+- **Moon chunks** (extractions read every 30 minutes): a ping an hour before a chunk arrives, and another
+  when it's in, with when it breaks up on its own. Refinery names come from the corp structure list.
+
+`/esi add` only exists on servers with a `sov` block, but a login works for every server that lists its
+corp. `/mining` is registered at startup and needs `TOKEN_KEY`, so **restart the bot after adding a
+`mining` block for the first time.** Deploy the code before adding the block, since older code rejects
+the unknown field. The bot needs View Channel, Send Messages and Embed Links in both channels.
+
+## Role applications
+
+Members can apply for roles that don't come from their corp or alliance, such as FC, Logi or Capital
+pilot. Add an `applications` block to a server in `guilds.json`:
+
+```json
+"applications": {
+  "reviewChannelId": "123456789012345678",
+  "cooldownDays": 7,
+  "roles": [
+    {
+      "roleId": "234567890123456789",
+      "label": "FC",
+      "description": "Lead alliance fleets",
+      "questions": [
+        "Why do you want to FC?",
+        "What fleets have you run before?",
+        { "label": "Timezone", "long": false, "placeholder": "e.g. EUTZ" }
+      ],
+      "reviewerRoleIds": ["345678901234567890"],
+      "requirements": { "verified": true, "minCharacters": 1, "alliances": [99014522] }
+    },
+    {
+      "roleId": "456789012345678901",
+      "label": "Logi",
+      "questions": ["Which logi ships can you fly, and with which links?"],
+      "reviewerRoleIds": ["345678901234567890"]
+    }
+  ]
+}
+```
+
+| Field | What |
+|---|---|
+| `reviewChannelId` | Where applications are posted for review |
+| `cooldownDays` (optional) | Days a member must wait after a denial before applying for that role again. Default 7, 0 for none. |
+| `roles[].roleId` | The Discord role to give. Can't be the verified, corp, alliance or militia roles, which the sync manages itself. |
+| `roles[].label` | Name shown in the picker and on the form (up to 38 characters) |
+| `roles[].description` (optional) | Shown under the label in the picker and on the panel |
+| `roles[].questions` | 1 to 5 questions for the form. Each is text, or `{ "label", "placeholder", "long", "required" }`. Questions are multi-line and required unless `long` or `required` is `false`. Labels can be up to 45 characters. |
+| `roles[].reviewerRoleIds` (optional) | Who can approve or deny. Members with Manage Server always can. |
+| `roles[].requirements` (optional) | `verified` (has a linked character), `minCharacters`, and `corporations` / `alliances` (at least one linked character in one of them; this also requires being verified) |
+
+How it works:
+
+1. A member runs `/apply`, or clicks **Apply** on the panel from `/applications post-panel`, and picks a
+   role from a private menu. The panel opens a fresh menu each time, so it never shows roles that were
+   removed from the settings.
+2. If they meet the requirements, don't already have the role, have no application for it waiting, and
+   aren't in a cooldown, a form with the role's questions opens.
+3. The answers and the member's linked characters are posted in the review channel with **Approve** and
+   **Deny** buttons. Only the role's reviewers (or Manage Server) can press them, never the applicant,
+   and only the first decision counts.
+4. **Approve** gives the role and DMs the member. **Deny** asks for a reason and DMs it. The review
+   message shows the decision and who made it.
+
+Roles given this way are **never taken away by the role sync**, even after a `/resync`. The sync only
+removes the verified, corp, alliance, militia and role manager panel roles. Config validation keeps an
+application role from being one of the first four. A panel entry can still point at any role, so the bot
+remembers each approval as a grant and the sync leaves granted roles alone. To take one away, remove the
+role from the member in Discord. The grant ends at the next sync, and the member can apply again.
+
+The bot needs Manage Roles, with its own role above the application roles, plus View Channel, Send
+Messages and Embed Links in the review channel. `/apply` and `/applications` are registered at startup,
+so **restart the bot after adding an `applications` block to a server for the first time.** Changes to the
+roles and questions apply on the next sync. Re-post the panel after changing the roles, so its list stays
+current.
+
+## Fleet calendar
+
+Add a `fleets` block to a server in `guilds.json` to let FCs schedule fleets:
+
+```json
+"fleets": {
+  "channelId": "111111111111111111",
+  "pingRoleId": "222222222222222222",
+  "fcRoleIds": ["333333333333333333"]
+}
+```
+
+| Field | What |
+|---|---|
+| `channelId` | Where fleet posts, reminders and the upcoming fleets board go |
+| `pingRoleId` (optional) | Mentioned when a fleet is posted and when it forms up, unless the FC sets `ping` to false. The role must be mentionable, or the bot needs Mention @everyone. |
+| `fcRoleIds` (optional) | Who can schedule fleets and change or cancel any fleet. Members with Manage Server always can. Whoever made a fleet, or is named as its FC, can change or cancel it too. |
+
+What it does:
+
+- **Fleet posts**: `/fleet create` posts the fleet with its form-up time (in EVE time and the reader's own
+  time), FC, type, doctrine, location and comms, and Going / Maybe / Can't make it buttons. The post lists
+  who answered. Clicking your current answer again takes it back. RSVPs close 2 hours after form-up.
+- **Reminders**: 15 minutes before form-up, and again at form-up, the bot posts a reminder that mentions
+  everyone who said Going or Maybe (up to 50). The form-up reminder also pings `pingRoleId`.
+- **Changes**: `/fleet edit` updates the post. A new time resets the reminders and tells the pilots who
+  RSVP'd. `/fleet cancel` marks the post cancelled, removes the buttons and tells them too.
+- **Upcoming fleets board**: one message in the channel lists the next two weeks of fleets, with links to
+  each post and how many are going. It's edited in place, and pinned if the bot has Pin Messages.
+
+`when` takes EVE time (`18:30` is the next 18:30, or `2026-12-10 18:30`) or time from now (`2h 30m`).
+Fleets and their RSVPs are deleted 90 days after form-up. The bot needs View Channel, Send Messages,
+Embed Links and Read Message History in the channel. `/fleet` is registered at startup, so **restart the
+bot after adding a `fleets` block for the first time**, and deploy the code before adding the block.
 
 ## Doctrines
 
@@ -323,7 +491,7 @@ bot stores, update [src/legal.js](src/legal.js) to match.
    **Manage Roles** and **Manage Nicknames** permissions. In your server settings, drag the bot's
    role **above** the roles it hands out. It can't rename the server owner or anyone above it.
 2. **EVE app:** create an application at <https://developers.eveonline.com/applications> with the
-   `publicData` scope (plus the two [director login](#director-logins) scopes if you want `/esi`).
+   `publicData` scope (plus the three [director login](#director-logins) scopes if you want `/esi`).
    Set its callback URL to your `EVE_CALLBACK_URL`.
 3. **Config:** `cp .env.example .env` and `cp guilds.example.json guilds.json`, then fill
    both in. To get Discord ids, turn on

@@ -169,6 +169,29 @@ CREATE TABLE IF NOT EXISTS panel_links (
   discord_id TEXT    NOT NULL,
   created_at INTEGER NOT NULL
 );
+
+-- Role applications (see applications.js). answers is JSON [{ question, answer }]. A pending one blocks
+-- another for the same role. An approved one is a grant once granted_at is set (the role was actually
+-- added), until ended_at (the member no longer had the role); the verifier's role sync never takes away
+-- a role that's under a grant.
+CREATE TABLE IF NOT EXISTS applications (
+  id                INTEGER PRIMARY KEY,
+  guild_id          TEXT    NOT NULL,
+  discord_id        TEXT    NOT NULL,
+  role_id           TEXT    NOT NULL,
+  answers           TEXT    NOT NULL,
+  status            TEXT    NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'denied')),
+  created_at        INTEGER NOT NULL,
+  review_channel_id TEXT,
+  review_message_id TEXT,
+  decided_by        TEXT,
+  decided_at        INTEGER,
+  reason            TEXT,
+  granted_at        INTEGER,
+  ended_at          INTEGER
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_applications_pending ON applications (guild_id, discord_id, role_id) WHERE status = 'pending';
+CREATE INDEX IF NOT EXISTS idx_applications_member ON applications (guild_id, discord_id);
 `;
 
 const now = () => Math.floor(Date.now() / 1000);
@@ -558,6 +581,110 @@ export class Store {
       this.db.exec('ROLLBACK');
       throw err;
     }
+  }
+
+  // --- Role applications ---
+
+  /** Saves a new pending application, or returns null if one for this role is already pending. */
+  addApplication(guildId, discordId, roleId, answers) {
+    const { changes, lastInsertRowid } = this.db
+      .prepare(
+        `INSERT INTO applications (guild_id, discord_id, role_id, answers, created_at) VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT DO NOTHING`,
+      )
+      .run(guildId, discordId, roleId, JSON.stringify(answers), now());
+    return changes ? this.application(guildId, Number(lastInsertRowid)) : null;
+  }
+
+  /** With answers parsed. */
+  application(guildId, id) {
+    const row = this.db.prepare('SELECT * FROM applications WHERE guild_id = ? AND id = ?').get(guildId, id);
+    return row ? { ...row, answers: JSON.parse(row.answers) } : null;
+  }
+
+  /** Newest first. Filters: status, discordId. */
+  applications(guildId, { status, discordId, limit = 25 } = {}) {
+    return this.db
+      .prepare(
+        `SELECT * FROM applications WHERE guild_id = ? AND (? IS NULL OR status = ?) AND (? IS NULL OR discord_id = ?)
+         ORDER BY id DESC LIMIT ?`,
+      )
+      .all(guildId, status ?? null, status ?? null, discordId ?? null, discordId ?? null, limit)
+      .map((row) => ({ ...row, answers: JSON.parse(row.answers) }));
+  }
+
+  pendingApplication(guildId, discordId, roleId) {
+    return this.db
+      .prepare("SELECT * FROM applications WHERE guild_id = ? AND discord_id = ? AND role_id = ? AND status = 'pending'")
+      .get(guildId, discordId, roleId);
+  }
+
+  /** The member's latest denial for this role, for the cooldown. */
+  lastDenial(guildId, discordId, roleId) {
+    return this.db
+      .prepare(
+        `SELECT * FROM applications WHERE guild_id = ? AND discord_id = ? AND role_id = ? AND status = 'denied'
+         ORDER BY decided_at DESC LIMIT 1`,
+      )
+      .get(guildId, discordId, roleId);
+  }
+
+  /** Forgets an application whose review message couldn't be posted. */
+  removeApplication(guildId, id) {
+    this.db.prepare('DELETE FROM applications WHERE guild_id = ? AND id = ?').run(guildId, id);
+  }
+
+  setReviewMessage(id, channelId, messageId) {
+    this.db.prepare('UPDATE applications SET review_channel_id = ?, review_message_id = ? WHERE id = ?').run(channelId, messageId, id);
+  }
+
+  /**
+   * Moves a pending application to 'approved' or 'denied'. Only the first of two reviewers clicking at
+   * once wins: false means it was no longer pending.
+   */
+  decideApplication(guildId, id, status, deciderId, reason = null) {
+    return this.db
+      .prepare(
+        `UPDATE applications SET status = ?, decided_by = ?, decided_at = ?, reason = ?
+         WHERE guild_id = ? AND id = ? AND status = 'pending'`,
+      )
+      .run(status, deciderId, now(), reason, guildId, id).changes > 0;
+  }
+
+  /** Puts an approval back to pending when the role couldn't be added. */
+  reopenApplication(guildId, id) {
+    this.db
+      .prepare(
+        `UPDATE applications SET status = 'pending', decided_by = NULL, decided_at = NULL, reason = NULL
+         WHERE guild_id = ? AND id = ? AND status = 'approved' AND granted_at IS NULL`,
+      )
+      .run(guildId, id);
+  }
+
+  /** The role was added: from now on the role sync leaves it alone. */
+  markGranted(guildId, id) {
+    this.db.prepare("UPDATE applications SET granted_at = ? WHERE guild_id = ? AND id = ? AND status = 'approved'").run(now(), guildId, id);
+  }
+
+  /** Role ids this member holds through an approved application on this server. */
+  grantedRoles(guildId, discordId) {
+    const rows = this.db
+      .prepare(
+        `SELECT DISTINCT role_id FROM applications WHERE guild_id = ? AND discord_id = ? AND status = 'approved'
+           AND granted_at IS NOT NULL AND ended_at IS NULL`,
+      )
+      .all(guildId, discordId);
+    return new Set(rows.map((r) => r.role_id));
+  }
+
+  /** The member no longer has the role (staff removed it, or they left): the grant is over. */
+  endGrants(guildId, discordId, roleId) {
+    this.db
+      .prepare(
+        `UPDATE applications SET ended_at = ? WHERE guild_id = ? AND discord_id = ? AND role_id = ?
+           AND status = 'approved' AND granted_at IS NOT NULL AND ended_at IS NULL`,
+      )
+      .run(now(), guildId, discordId, roleId);
   }
 
   // --- Fleet calendar ---

@@ -206,7 +206,7 @@ async function movePanel(channel) {
   await Promise.all(stale.map((m) => m.delete().catch(() => {})));
 }
 
-export async function handleInteraction(interaction, { store, eve, verifier, roleManager, sovWatcher, vault, fleetCalendar, config }) {
+export async function handleInteraction(interaction, { store, eve, verifier, roleManager, sovWatcher, vault, applications, fleetCalendar, config }) {
   // The verify button also lives in welcome DMs, where there's no server to check.
   if (interaction.isButton() && interaction.customId === VERIFY_BUTTON) return verifyReply(interaction, store, eve);
 
@@ -223,6 +223,9 @@ export async function handleInteraction(interaction, { store, eve, verifier, rol
 
   if (['timer', 'sov'].includes(interaction.commandName)) return sovWatcher.handleInteraction(interaction);
   if (interaction.commandName === 'esi') return vault.handleInteraction(interaction);
+  if (['apply', 'applications'].includes(interaction.commandName) || interaction.customId?.startsWith('apply:')) {
+    return applications.handleInteraction(interaction);
+  }
   if (interaction.commandName === 'fleet' || isFleetButton(interaction)) return fleetCalendar.handleInteraction(interaction);
 
   if (interaction.isAutocomplete()) {

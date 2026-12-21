@@ -1,7 +1,7 @@
 // Terms of Service and Privacy Policy pages, linked from the bot's Discord application settings.
 // Keep the privacy policy in step with what db.js actually stores.
 
-const UPDATED = '20 December 2026';
+const UPDATED = '21 December 2026';
 
 export function termsPage({ contactEmail }) {
   return page('Terms of Service', `
@@ -20,6 +20,8 @@ pages, you agree to these terms.</p>
   <li>Posts sovereignty alerts and timers. Corporation directors can choose to give the bot a "director
     login" for one of their characters, so it can read that character's notifications and the
     corporation's structures for those alerts.</li>
+  <li>Lets you apply for roles on a server by answering a few questions, which the server's staff then
+    approve or deny.</li>
   <li>Runs a fleet calendar: fleet commanders schedule fleets, and you can say whether you're coming and
     get a reminder before form-up.</li>
 </ul>
@@ -79,6 +81,11 @@ removed. The bot keeps as little as it needs to give you the right Discord roles
     sovereignty alerts (for example a structure under attack or low on fuel)</td>
     <td>Until you remove it with <code>/esi remove</code>, unlink the character, or the character moves to
     another Discord or EVE account</td></tr>
+  <tr><td>Only if you apply for a role with <code>/apply</code>: which role, your answers to the form, when
+    you applied, and the decision (approved or denied, who decided, when, and any reason given)</td>
+    <td>So the server's reviewers can decide, to stop duplicate applications and reapplying too soon after a
+    denial, and so a role you were approved for isn't removed by the automatic role updates</td>
+    <td>Kept as the server's application history, until you ask for it to be deleted</td></tr>
   <tr><td>Your answer (going, maybe or can't make it) to fleets you respond to, and when you answered.
     For fleet commanders: the fleets you schedule.</td>
     <td>To show who's coming on the fleet post and to remind those pilots before form-up</td>
@@ -114,6 +121,8 @@ warfare enlistment is read from public data too.</p>
   <li><strong>Server staff:</strong> on servers you share with the bot, staff can look up the characters
     linked to a member (<code>/whois</code>) or who owns a character (<code>/whochar</code>). They only see
     members of their own server.</li>
+  <li><strong>Application reviewers:</strong> when you apply for a role, the server's reviewers see your
+    answers and your linked characters in their review channel, and can list past applications.</li>
   <li><strong>Discord:</strong> your roles and nickname are visible to the server like any other roles.</li>
 </ul>
 <p>The information is kept on a server run by the bot's operators. It isn't sold, shared with anyone else or

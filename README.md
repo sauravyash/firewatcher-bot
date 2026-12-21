@@ -120,6 +120,9 @@ and `corpRoles` need the file.
 | `/sov structures` | Sov ops | Corp structures seen through [director logins](#director-logins), least fuel first, with any running timer |
 | `/esi add` | Directors | Save a [director login](#director-logins) for one of your linked characters |
 | `/esi list`, `/esi remove <character>` | Directors | Your saved director logins (server managers see and can remove everyone's on the server) |
+| `/apply` | everyone | Apply for one of the server's [application roles](#role-applications) |
+| `/applications list [status] [member]` | Reviewers | Recent applications for the roles you review (default: pending), with links to their review messages |
+| `/applications post-panel` | Manage Server | Post an "Apply for a role" panel in the current channel |
 | `/fleet create <name> <when> [type] [doctrine] [formup] [comms] [notes] [fc] [ping]` | FCs | Schedule a fleet in the [fleet calendar](#fleet-calendar) |
 | `/fleet edit <id> ...`, `/fleet cancel <id> [reason]` | FCs, or the fleet's FC | Change or cancel a scheduled fleet. Pilots who RSVP'd going or maybe are told. |
 | `/fleet list` | everyone | Upcoming fleets |
@@ -216,6 +219,74 @@ How the logins are kept:
   refuses is marked as stopped and its owner gets a DM.
 - A login is deleted with `/esi remove`, when its character is unlinked, or when the character moves to
   another Discord account or EVE account.
+
+## Role applications
+
+Members can apply for roles that don't come from their corp or alliance, such as FC, Logi or Capital
+pilot. Add an `applications` block to a server in `guilds.json`:
+
+```json
+"applications": {
+  "reviewChannelId": "123456789012345678",
+  "cooldownDays": 7,
+  "roles": [
+    {
+      "roleId": "234567890123456789",
+      "label": "FC",
+      "description": "Lead alliance fleets",
+      "questions": [
+        "Why do you want to FC?",
+        "What fleets have you run before?",
+        { "label": "Timezone", "long": false, "placeholder": "e.g. EUTZ" }
+      ],
+      "reviewerRoleIds": ["345678901234567890"],
+      "requirements": { "verified": true, "minCharacters": 1, "alliances": [99014522] }
+    },
+    {
+      "roleId": "456789012345678901",
+      "label": "Logi",
+      "questions": ["Which logi ships can you fly, and with which links?"],
+      "reviewerRoleIds": ["345678901234567890"]
+    }
+  ]
+}
+```
+
+| Field | What |
+|---|---|
+| `reviewChannelId` | Where applications are posted for review |
+| `cooldownDays` (optional) | Days a member must wait after a denial before applying for that role again. Default 7, 0 for none. |
+| `roles[].roleId` | The Discord role to give. Can't be the verified, corp, alliance or militia roles, which the sync manages itself. |
+| `roles[].label` | Name shown in the picker and on the form (up to 38 characters) |
+| `roles[].description` (optional) | Shown under the label in the picker and on the panel |
+| `roles[].questions` | 1 to 5 questions for the form. Each is text, or `{ "label", "placeholder", "long", "required" }`. Questions are multi-line and required unless `long` or `required` is `false`. Labels can be up to 45 characters. |
+| `roles[].reviewerRoleIds` (optional) | Who can approve or deny. Members with Manage Server always can. |
+| `roles[].requirements` (optional) | `verified` (has a linked character), `minCharacters`, and `corporations` / `alliances` (at least one linked character in one of them; this also requires being verified) |
+
+How it works:
+
+1. A member runs `/apply`, or clicks **Apply** on the panel from `/applications post-panel`, and picks a
+   role from a private menu. The panel opens a fresh menu each time, so it never shows roles that were
+   removed from the settings.
+2. If they meet the requirements, don't already have the role, have no application for it waiting, and
+   aren't in a cooldown, a form with the role's questions opens.
+3. The answers and the member's linked characters are posted in the review channel with **Approve** and
+   **Deny** buttons. Only the role's reviewers (or Manage Server) can press them, never the applicant,
+   and only the first decision counts.
+4. **Approve** gives the role and DMs the member. **Deny** asks for a reason and DMs it. The review
+   message shows the decision and who made it.
+
+Roles given this way are **never taken away by the role sync**, even after a `/resync`. The sync only
+removes the verified, corp, alliance, militia and role manager panel roles. Config validation keeps an
+application role from being one of the first four. A panel entry can still point at any role, so the bot
+remembers each approval as a grant and the sync leaves granted roles alone. To take one away, remove the
+role from the member in Discord. The grant ends at the next sync, and the member can apply again.
+
+The bot needs Manage Roles, with its own role above the application roles, plus View Channel, Send
+Messages and Embed Links in the review channel. `/apply` and `/applications` are registered at startup,
+so **restart the bot after adding an `applications` block to a server for the first time.** Changes to the
+roles and questions apply on the next sync. Re-post the panel after changing the roles, so its list stays
+current.
 
 ## Fleet calendar
 

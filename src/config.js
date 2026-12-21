@@ -37,11 +37,12 @@ const MILITIA_ROLES = {
 const GUILD_KEYS = [
   'name', 'verifiedRoleId', 'corpRoles', 'allianceRoles', 'corpMemberRoleId', 'allowedCorporations',
   'allowedAlliances', ...Object.keys(MILITIA_ROLES), 'rolesFrom', 'setNicknames', 'nickFormat',
-  'verifyChannelId', 'verifyPanelChannels', 'sov', 'applications', 'fleets', 'mining',
+  'verifyChannelId', 'verifyPanelChannels', 'sov', 'applications', 'fleets', 'mining', 'doctrines',
 ];
 
 const SOV_KEYS = ['allianceIds', 'alertChannelId', 'timerChannelId', 'pingRoleId', 'opsRoleIds', 'directorRoleIds', 'admWarnBelow'];
 
+const DOCTRINE_KEYS = ['viewerRoleIds', 'editorRoleIds'];
 const MINING_KEYS = ['corporationIds', 'channelId', 'moonChannelId', 'pingRoleId', 'monthlyResults', 'top'];
 
 const APPLICATION_KEYS = ['reviewChannelId', 'cooldownDays', 'roles'];
@@ -226,6 +227,8 @@ function guildConfig(guildId, raw, where, p) {
     mining: miningConfig(raw.mining, `${where} → mining`, p),
     // Optional: the fleet calendar (see fleetsConfig).
     fleets: fleetsConfig(raw.fleets, `${where} → fleets`, p),
+    // Optional: the doctrine pages and /doctrines (see doctrinesConfig).
+    doctrines: doctrinesConfig(raw.doctrines, `${where} → doctrines`, p),
   };
   // Optional: roles members apply for, reviewed by staff. The sync hands out and takes away the
   // verified, corp and militia roles by itself, so applying for one of those would fight it.
@@ -331,6 +334,23 @@ function requirementsConfig(raw, at, p) {
     // At least one linked character in one of these. Neither listed: any corp or alliance.
     corporations: p.eveIds(at, raw, 'corporations'),
     alliances: p.eveIds(at, raw, 'alliances'),
+  };
+}
+
+/**
+ * Optional doctrine fits on the website for a server's members. Null when the server has no "doctrines"
+ * block. Fits tell hostiles what the alliance flies, so the pages are never public: viewerRoleIds is required.
+ */
+function doctrinesConfig(raw, at, p) {
+  if (raw == null) return null;
+  if (!p.knownKeys(at, raw, DOCTRINE_KEYS)) return null;
+  const viewerRoleIds = p.discordIds(at, raw, 'viewerRoleIds');
+  if (!viewerRoleIds.size) p.add(at, 'list at least one role in viewerRoleIds (for example the Member role)');
+  return {
+    // Who can see the doctrines.
+    viewerRoleIds,
+    // Who can add, edit and remove doctrines and fits. Members with Manage Server always can.
+    editorRoleIds: p.discordIds(at, raw, 'editorRoleIds'),
   };
 }
 
@@ -525,6 +545,8 @@ export const config = {
   },
   contactEmail: required('CONTACT_EMAIL'),
   tokenKey: tokenKeyFromEnv(),
+  // Where links to the website point (the doctrine pages). Defaults to the host that serves the EVE callback.
+  publicUrl: (process.env.PUBLIC_URL || new URL(callbackUrl).origin).replace(/\/+$/, ''),
 
   webPort: Number(process.env.WEB_PORT || 8080),
   dbPath: process.env.DB_PATH || 'firewatcher-bot.db',

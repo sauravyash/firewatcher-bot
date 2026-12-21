@@ -3,10 +3,10 @@ import { LinkError } from './verifier.js';
 import { privacyPage, termsPage } from './legal.js';
 
 /**
- * Hosts the EVE SSO callback that finishes a /verify, the role manager panel under /roles, and the
- * Terms of Service and Privacy Policy linked from the Discord application.
+ * Hosts the EVE SSO callback that finishes a /verify, the role manager panel under /roles, the members-only
+ * doctrine pages under /doctrines, and the Terms of Service and Privacy Policy linked from the Discord application.
  */
-export function startWebServer({ store, eve, verifier, roleManager, vault, config }) {
+export function startWebServer({ store, eve, verifier, roleManager, vault, doctrines, config }) {
   const callbackPath = new URL(config.eve.callbackUrl).pathname;
 
   const server = http.createServer(async (req, res) => {
@@ -14,6 +14,7 @@ export function startWebServer({ store, eve, verifier, roleManager, vault, confi
     if (roleManager && (url.pathname === '/roles' || url.pathname.startsWith('/roles/'))) {
       return roleManager.handle(req, res, url);
     }
+    if (url.pathname === '/doctrines' || url.pathname.startsWith('/doctrines/')) return doctrines.handle(req, res, url);
     const legal = { '/terms': termsPage, '/privacy': privacyPage }[url.pathname];
     // HEAD too: link checkers (like Discord's URL validation) often use it. Node drops the body for HEAD.
     if (legal && (req.method === 'GET' || req.method === 'HEAD')) {

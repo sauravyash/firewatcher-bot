@@ -20,6 +20,8 @@ pages, you agree to these terms.</p>
   <li>Posts sovereignty alerts and timers. Corporation directors can choose to give the bot a "director
     login" for one of their characters, so it can read that character's notifications and the
     corporation's structures for those alerts.</li>
+  <li>Shows a server's members its fleet doctrines and ship fits on members-only web pages, which the
+    server's doctrine editors manage.</li>
   <li>Shows a mining leaderboard and moon chunk alerts for corporations that set it up, from their
     refineries' mining records, read through a director login.</li>
   <li>Lets you apply for roles on a server by answering a few questions, which the server's staff then
@@ -74,7 +76,8 @@ removed. The bot keeps as little as it needs to give you the right Discord roles
   <tr><td>The EVE "owner hash" for each linked character</td>
     <td>To notice when a character is sold or transferred to another EVE account, so the new owner can take
     it over</td><td>Until you unlink the character</td></tr>
-  <tr><td>A short random code tying an EVE login (or a staff sign-in link) to your Discord account</td>
+  <tr><td>A short random code tying an EVE login (or a sign-in link for the role manager or the doctrine
+    pages) to your Discord account</td>
     <td>To finish the login you started</td><td>Deleted when used, or after 10 minutes</td></tr>
   <tr><td>Only if you add a director login with <code>/esi add</code>: an EVE refresh token for that
     character, the permissions (scopes) it grants, and when it was added and last checked. The token is
@@ -102,6 +105,9 @@ removed. The bot keeps as little as it needs to give you the right Discord roles
     <td>Deleted 90 days after the fleet</td></tr>
   <tr><td>For server staff using the role manager: your Discord id and display name next to the changes you
     make</td><td>So staff can see who changed what</td><td>Kept with the server's role settings</td></tr>
+  <tr><td>For doctrine editors: your Discord id and display name on the doctrines and fits you last
+    changed</td><td>So members can see who last updated a doctrine</td><td>Until someone else changes it, or
+    it's removed</td></tr>
 </table>
 
 <h2>What the bot does not store</h2>
@@ -111,6 +117,9 @@ removed. The bot keeps as little as it needs to give you the right Discord roles
     the login once to prove you own the character, and then discards it. Only a director login you add on
     purpose with <code>/esi add</code> is kept (see above).</li>
   <li>Your messages. The bot doesn't read message content.</li>
+  <li>Anything about your visits to the doctrine pages. Signing in sets a cookie holding your Discord id,
+    signed so it can't be forged, which keeps you signed in for 7 days; nothing about it is stored on the
+    server.</li>
 </ul>
 
 <h2>Director logins</h2>

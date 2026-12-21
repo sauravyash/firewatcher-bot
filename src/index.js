@@ -16,6 +16,7 @@ import { RoleManager, manageRolesCommand } from './panel.js';
 import { SovWatcher, sovCommands } from './sov.js';
 import { TokenVault, esiCommands } from './vault.js';
 import { StructureWatcher } from './structures.js';
+import { DoctrineLibrary, doctrinesCommand } from './doctrines.js';
 import { MiningWatcher, miningCommands } from './mining.js';
 import { ApplicationDesk, applicationCommands } from './applications.js';
 import { FleetCalendar, fleetCommands } from './fleets.js';
@@ -33,10 +34,11 @@ const roleManager = config.manager ? new RoleManager({ client, store, eve, verif
 const sovWatcher = new SovWatcher({ client, store, eve, verifier });
 const vault = new TokenVault({ client, store, eve, verifier, key: config.tokenKey });
 sovWatcher.structures = new StructureWatcher({ store, eve, vault, sovWatcher });
+const doctrines = new DoctrineLibrary({ client, store, eve, verifier, config });
 const mining = new MiningWatcher({ client, store, eve, vault, verifier });
 const applications = new ApplicationDesk({ client, store, eve, verifier });
 const fleetCalendar = new FleetCalendar({ client, store, verifier });
-const deps = { store, eve, verifier, roleManager, sovWatcher, vault, applications, fleetCalendar, mining, config };
+const deps = { store, eve, verifier, roleManager, sovWatcher, vault, applications, fleetCalendar, mining, doctrines, config };
 
 client.once(Events.ClientReady, async (c) => {
   console.log(`Logged in as ${c.user.tag}`);
@@ -49,6 +51,8 @@ client.once(Events.ClientReady, async (c) => {
       const commands = [...commandData];
       if (guildId === config.manager?.guildId) commands.push(manageRolesCommand);
       if (config.guilds.get(guildId).sov) commands.push(...sovCommands, ...(vault.enabled ? esiCommands : []));
+      // /doctrines only on servers with a "doctrines" block.
+      if (config.guilds.get(guildId).doctrines) commands.push(doctrinesCommand);
       // /mining on servers with a "mining" block; its data comes through director logins, so it needs TOKEN_KEY.
       if (config.guilds.get(guildId).mining && vault.enabled) commands.push(...miningCommands);
       // /apply and /applications only on servers with an "applications" block.

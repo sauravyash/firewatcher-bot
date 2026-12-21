@@ -8,6 +8,7 @@ import {
   PermissionFlagsBits,
   SlashCommandBuilder,
 } from 'discord.js';
+import { isFleetButton } from './fleets.js';
 
 const characterOption = (o) =>
   o.setName('character').setDescription('One of your linked characters').setRequired(true).setAutocomplete(true);
@@ -205,7 +206,7 @@ async function movePanel(channel) {
   await Promise.all(stale.map((m) => m.delete().catch(() => {})));
 }
 
-export async function handleInteraction(interaction, { store, eve, verifier, roleManager, sovWatcher, vault, applications, config }) {
+export async function handleInteraction(interaction, { store, eve, verifier, roleManager, sovWatcher, vault, applications, fleetCalendar, config }) {
   // The verify button also lives in welcome DMs, where there's no server to check.
   if (interaction.isButton() && interaction.customId === VERIFY_BUTTON) return verifyReply(interaction, store, eve);
 
@@ -225,6 +226,7 @@ export async function handleInteraction(interaction, { store, eve, verifier, rol
   if (['apply', 'applications'].includes(interaction.commandName) || interaction.customId?.startsWith('apply:')) {
     return applications.handleInteraction(interaction);
   }
+  if (interaction.commandName === 'fleet' || isFleetButton(interaction)) return fleetCalendar.handleInteraction(interaction);
 
   if (interaction.isAutocomplete()) {
     const typed = interaction.options.getFocused().toLowerCase();

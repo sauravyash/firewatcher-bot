@@ -37,7 +37,7 @@ const MILITIA_ROLES = {
 const GUILD_KEYS = [
   'name', 'verifiedRoleId', 'corpRoles', 'allianceRoles', 'corpMemberRoleId', 'allowedCorporations',
   'allowedAlliances', ...Object.keys(MILITIA_ROLES), 'rolesFrom', 'setNicknames', 'nickFormat',
-  'verifyChannelId', 'verifyPanelChannels', 'sov', 'applications',
+  'verifyChannelId', 'verifyPanelChannels', 'sov', 'applications', 'fleets',
 ];
 
 const SOV_KEYS = ['allianceIds', 'alertChannelId', 'timerChannelId', 'pingRoleId', 'opsRoleIds', 'directorRoleIds', 'admWarnBelow'];
@@ -46,6 +46,8 @@ const APPLICATION_KEYS = ['reviewChannelId', 'cooldownDays', 'roles'];
 const APPLICATION_ROLE_KEYS = ['roleId', 'label', 'description', 'questions', 'reviewerRoleIds', 'requirements'];
 const QUESTION_KEYS = ['label', 'placeholder', 'long', 'required'];
 const REQUIREMENT_KEYS = ['verified', 'minCharacters', 'corporations', 'alliances'];
+
+const FLEET_KEYS = ['channelId', 'pingRoleId', 'fcRoleIds'];
 
 const DISCORD_ID = /^\d{17,20}$/;
 
@@ -217,6 +219,8 @@ function guildConfig(guildId, raw, where, p) {
 
     // Optional: sov alerts and the timer board (see sovConfig).
     sov: sovConfig(raw.sov, `${where} → sov`, p),
+    // Optional: the fleet calendar (see fleetsConfig).
+    fleets: fleetsConfig(raw.fleets, `${where} → fleets`, p),
   };
   // Optional: roles members apply for, reviewed by staff. The sync hands out and takes away the
   // verified, corp and militia roles by itself, so applying for one of those would fight it.
@@ -356,6 +360,20 @@ function sovConfig(raw, at, p) {
     directorRoleIds: p.discordIds(at, raw, 'directorRoleIds'),
     // Warn when a system's ADM drops below this. 0 turns ADM warnings off.
     admWarnBelow,
+  };
+}
+
+/** Optional fleet calendar for a server. Null when the server has no "fleets" block. */
+function fleetsConfig(raw, at, p) {
+  if (raw == null) return null;
+  if (!p.knownKeys(at, raw, FLEET_KEYS)) return null;
+  return {
+    // Fleet posts with RSVP buttons, reminders, and the pinned "Upcoming fleets" board.
+    channelId: p.discordId(at, raw, 'channelId'),
+    // Optional: mentioned when a fleet is posted and when it forms up, unless the FC turns the ping off.
+    pingRoleId: p.discordId(at, raw, 'pingRoleId', { optional: true }),
+    // Who can schedule fleets and change any fleet. Empty: only members with Manage Server.
+    fcRoleIds: p.discordIds(at, raw, 'fcRoleIds'),
   };
 }
 

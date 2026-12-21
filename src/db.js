@@ -122,6 +122,40 @@ CREATE TABLE IF NOT EXISTS corp_structures (
 );
 CREATE INDEX IF NOT EXISTS idx_corp_structures_corp ON corp_structures (corporation_id);
 
+-- Scheduled fleets. reminded counts the reminders already sent; status is 'scheduled' or 'cancelled'.
+-- channel_id/message_id point at the fleet's post, which carries the RSVP buttons.
+CREATE TABLE IF NOT EXISTS fleets (
+  id            INTEGER PRIMARY KEY,
+  guild_id      TEXT    NOT NULL,
+  name          TEXT    NOT NULL,
+  type          TEXT    NOT NULL,
+  starts_at     INTEGER NOT NULL,
+  doctrine      TEXT    NOT NULL DEFAULT '',
+  formup        TEXT    NOT NULL DEFAULT '',
+  comms         TEXT    NOT NULL DEFAULT '',
+  notes         TEXT    NOT NULL DEFAULT '',
+  fc_id         TEXT    NOT NULL,
+  ping          INTEGER NOT NULL DEFAULT 1,
+  status        TEXT    NOT NULL DEFAULT 'scheduled',
+  cancel_reason TEXT    NOT NULL DEFAULT '',
+  channel_id    TEXT,
+  message_id    TEXT,
+  reminded      INTEGER NOT NULL DEFAULT 0,
+  created_by    TEXT    NOT NULL,
+  created_at    INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_fleets_guild_start ON fleets (guild_id, starts_at);
+
+-- Who said they're coming to a fleet: status is 'yes', 'maybe' or 'no'. Foreign keys are off in this
+-- database, so the store deletes these along with their fleet.
+CREATE TABLE IF NOT EXISTS fleet_rsvps (
+  fleet_id   INTEGER NOT NULL,
+  discord_id TEXT    NOT NULL,
+  status     TEXT    NOT NULL,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (fleet_id, discord_id)
+);
+
 -- Small bits of bot state that survive restarts, such as the id of each timer board message.
 CREATE TABLE IF NOT EXISTS bot_state (
   key   TEXT PRIMARY KEY,
@@ -651,6 +685,92 @@ export class Store {
            AND status = 'approved' AND granted_at IS NOT NULL AND ended_at IS NULL`,
       )
       .run(now(), guildId, discordId, roleId);
+  }
+
+  // --- Fleet calendar ---
+
+  addFleet(guildId, { name, type, startsAt, doctrine, formup, comms, notes, fcId, ping, createdBy }) {
+    const { lastInsertRowid } = this.db
+      .prepare(
+        `INSERT INTO fleets (guild_id, name, type, starts_at, doctrine, formup, comms, notes, fc_id, ping, created_by, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(guildId, name, type, startsAt, doctrine, formup, comms, notes, fcId, ping ? 1 : 0, createdBy, now());
+    return this.fleet(guildId, Number(lastInsertRowid));
+  }
+
+  fleet(guildId, id) {
+    return this.db.prepare('SELECT * FROM fleets WHERE guild_id = ? AND id = ?').get(guildId, id);
+  }
+
+  /** Scheduled (not cancelled) fleets forming up at or after `since`, soonest first. */
+  upcomingFleets(guildId, since) {
+    return this.db
+      .prepare("SELECT * FROM fleets WHERE guild_id = ? AND status = 'scheduled' AND starts_at >= ? ORDER BY starts_at, id")
+      .all(guildId, since);
+  }
+
+  /** Changes the given columns. A new start time resets the reminders. */
+  updateFleet(guildId, id, fields) {
+    const allowed = ['name', 'doctrine', 'formup', 'comms', 'notes', 'fc_id', 'starts_at'];
+    const cols = Object.keys(fields).filter((c) => allowed.includes(c));
+    if (cols.length) {
+      const reset = cols.includes('starts_at') ? ', reminded = 0' : '';
+      this.db
+        .prepare(`UPDATE fleets SET ${cols.map((c) => `${c} = ?`).join(', ')}${reset} WHERE guild_id = ? AND id = ?`)
+        .run(...cols.map((c) => fields[c]), guildId, id);
+    }
+    return this.fleet(guildId, id);
+  }
+
+  setFleetMessage(id, channelId, messageId) {
+    this.db.prepare('UPDATE fleets SET channel_id = ?, message_id = ? WHERE id = ?').run(channelId, messageId, id);
+    return this.db.prepare('SELECT * FROM fleets WHERE id = ?').get(id);
+  }
+
+  setFleetReminded(id, reminded) {
+    this.db.prepare('UPDATE fleets SET reminded = ? WHERE id = ?').run(reminded, id);
+  }
+
+  cancelFleet(guildId, id, reason) {
+    this.db.prepare("UPDATE fleets SET status = 'cancelled', cancel_reason = ? WHERE guild_id = ? AND id = ?").run(reason, guildId, id);
+    return this.fleet(guildId, id);
+  }
+
+  removeFleet(guildId, id) {
+    this.db.prepare('DELETE FROM fleet_rsvps WHERE fleet_id IN (SELECT id FROM fleets WHERE guild_id = ? AND id = ?)').run(guildId, id);
+    this.db.prepare('DELETE FROM fleets WHERE guild_id = ? AND id = ?').run(guildId, id);
+  }
+
+  /** Forgets fleets (and their RSVPs) that formed up before `before`. */
+  pruneFleets(before) {
+    this.db.prepare('DELETE FROM fleet_rsvps WHERE fleet_id IN (SELECT id FROM fleets WHERE starts_at < ?)').run(before);
+    this.db.prepare('DELETE FROM fleets WHERE starts_at < ?').run(before);
+  }
+
+  rsvps(fleetId) {
+    return this.db.prepare('SELECT * FROM fleet_rsvps WHERE fleet_id = ?').all(fleetId);
+  }
+
+  rsvp(fleetId, discordId) {
+    return this.db.prepare('SELECT * FROM fleet_rsvps WHERE fleet_id = ? AND discord_id = ?').get(fleetId, discordId);
+  }
+
+  rsvpCount(fleetId, status) {
+    return this.db.prepare('SELECT count(*) AS n FROM fleet_rsvps WHERE fleet_id = ? AND status = ?').get(fleetId, status).n;
+  }
+
+  setRsvp(fleetId, discordId, status) {
+    this.db
+      .prepare(
+        `INSERT INTO fleet_rsvps (fleet_id, discord_id, status, updated_at) VALUES (?, ?, ?, ?)
+         ON CONFLICT (fleet_id, discord_id) DO UPDATE SET status = excluded.status, updated_at = excluded.updated_at`,
+      )
+      .run(fleetId, discordId, status, now());
+  }
+
+  removeRsvp(fleetId, discordId) {
+    this.db.prepare('DELETE FROM fleet_rsvps WHERE fleet_id = ? AND discord_id = ?').run(fleetId, discordId);
   }
 
   // --- Small persistent state ---

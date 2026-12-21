@@ -120,6 +120,8 @@ and `corpRoles` need the file.
 | `/sov structures` | Sov ops | Corp structures seen through [director logins](#director-logins), least fuel first, with any running timer |
 | `/esi add` | Directors | Save a [director login](#director-logins) for one of your linked characters |
 | `/esi list`, `/esi remove <character>` | Directors | Your saved director logins (server managers see and can remove everyone's on the server) |
+| `/mining top [period]` | Corp members | The [mining leaderboard](#mining-leaderboard-and-moon-chunks) by ISK: this month (default), last month or all time |
+| `/mining moons` | Corp members | Moon chunks on their way, and any director login that can't read mining data |
 | `/apply` | everyone | Apply for one of the server's [application roles](#role-applications) |
 | `/applications list [status] [member]` | Reviewers | Recent applications for the roles you review (default: pending), with links to their review messages |
 | `/applications post-panel` | Manage Server | Post an "Apply for a role" panel in the current channel |
@@ -190,18 +192,21 @@ With [director logins](#director-logins) saved, the bot also posts, to the same 
 
 ### Director logins
 
-Some sov data isn't public: structure notifications (under attack, reinforced, low fuel, skyhooks) and
-each structure's fuel and timers. A director can give the bot a login for one of their characters with
-`/esi add`. It asks for two scopes:
+Some sov data isn't public: structure notifications (under attack, reinforced, low fuel, skyhooks),
+each structure's fuel and timers, and the corp's mining records. A director can give the bot a login for
+one of their characters with `/esi add`. It asks for three scopes:
 
 | Scope | Gives | In-game role needed |
 |---|---|---|
 | `esi-characters.read_notifications.v1` | The character's notifications | Director or Station Manager, to receive structure notifications |
 | `esi-corporations.read_structures.v1` | The corp's structures, fuel and timers | Station Manager |
+| `esi-industry.read_corporation_mining.v1` | The corp's refinery mining ledger, and its moon extractions | Accountant (ledger), Station Manager (extractions) |
 
 To turn this on:
 
-1. In your EVE application at developers.eveonline.com, enable both scopes (keep `publicData`).
+1. In your EVE application at developers.eveonline.com, enable all three scopes (keep `publicData`).
+   Do this **before** deploying a version that asks for a new scope: EVE refuses a login that asks for
+   a scope the application doesn't have, so `/esi add` would fail for everyone.
 2. Put a `TOKEN_KEY` in `.env`: 32 random bytes in base64, made with
    `node -e "console.log(crypto.randomBytes(32).toString('base64'))"`. Keep it only in `.env`. Without it,
    `/esi` isn't registered.
@@ -219,6 +224,60 @@ How the logins are kept:
   refuses is marked as stopped and its owner gets a DM.
 - A login is deleted with `/esi remove`, when its character is unlinked, or when the character moves to
   another Discord account or EVE account.
+- Each login remembers the scopes it was saved with, and each feature only uses logins that have its
+  scope. A login saved before a scope was added keeps working for everything else; run `/esi add` again
+  with that character to add the new one. `/mining moons` lists logins that need this.
+
+## Mining leaderboard and moon chunks
+
+Add a `mining` block to a server in `guilds.json` to rank miners by the ISK value of what they mined at
+your corps' refineries, post the results each month, and alert when moon chunks arrive. It reads the corp
+mining observers through [director logins](#director-logins), so each listed corp needs a working login
+with the mining scope, from a character with **Accountant** (the ledger) and **Station Manager** (moon
+extractions) in game.
+
+```json
+"mining": {
+  "corporationIds": [98817602],
+  "channelId": "111111111111111111",
+  "moonChannelId": "222222222222222222",
+  "pingRoleId": "333333333333333333",
+  "monthlyResults": true,
+  "top": 10
+}
+```
+
+| Field | What |
+|---|---|
+| `corporationIds` | Corps whose refineries to read (EVE ids) |
+| `channelId` | Where the monthly results go |
+| `moonChannelId` (optional) | Where moon chunk alerts go. Defaults to `channelId`. |
+| `pingRoleId` (optional) | Mentioned on moon chunk alerts |
+| `monthlyResults` (optional) | Post last month's top miners on the 1st. Default `true`. |
+| `top` (optional) | How many miners the leaderboard shows, 3 to 25. Default 10. |
+
+What it does:
+
+- **Ledger** (every hour, ESI's cache time): every refinery's mining record, one row per character, ore
+  and day. ESI keeps 30 days, so the bot keeps its own copy, for about 13 months. Rows are deduped on
+  refinery, character, ore and day; a day that's still going has its total updated.
+- **Value**: each ore is valued per unit at CCP's `adjusted_price` from `/markets/prices/` (moon ores at
+  their own price), falling back to `average_price` for the few types without one. The adjusted price is
+  smoothed over weeks of trades, so a single odd order can't move the board. A day's value is fixed once
+  its total stops changing.
+- **Leaderboard**: linked characters are added up per Discord member; characters nobody linked are listed
+  by name. Only members with a linked character in one of the listed corps (and server managers) can run
+  `/mining`.
+- **Monthly results**: posted to `channelId` 12 hours into the new month (EVE time), so late mining on
+  the last day is in, and only after a fresh ledger read. The first month after setup is skipped, since
+  it's only partly recorded.
+- **Moon chunks** (extractions read every 30 minutes): a ping an hour before a chunk arrives, and another
+  when it's in, with when it breaks up on its own. Refinery names come from the corp structure list.
+
+`/esi add` only exists on servers with a `sov` block, but a login works for every server that lists its
+corp. `/mining` is registered at startup and needs `TOKEN_KEY`, so **restart the bot after adding a
+`mining` block for the first time.** Deploy the code before adding the block, since older code rejects
+the unknown field. The bot needs View Channel, Send Messages and Embed Links in both channels.
 
 ## Role applications
 
@@ -395,7 +454,7 @@ bot stores, update [src/legal.js](src/legal.js) to match.
    **Manage Roles** and **Manage Nicknames** permissions. In your server settings, drag the bot's
    role **above** the roles it hands out. It can't rename the server owner or anyone above it.
 2. **EVE app:** create an application at <https://developers.eveonline.com/applications> with the
-   `publicData` scope (plus the two [director login](#director-logins) scopes if you want `/esi`).
+   `publicData` scope (plus the three [director login](#director-logins) scopes if you want `/esi`).
    Set its callback URL to your `EVE_CALLBACK_URL`.
 3. **Config:** `cp .env.example .env` and `cp guilds.example.json guilds.json`, then fill
    both in. To get Discord ids, turn on

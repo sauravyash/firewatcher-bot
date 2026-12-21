@@ -20,6 +20,8 @@ pages, you agree to these terms.</p>
   <li>Posts sovereignty alerts and timers. Corporation directors can choose to give the bot a "director
     login" for one of their characters, so it can read that character's notifications and the
     corporation's structures for those alerts.</li>
+  <li>Shows a mining leaderboard and moon chunk alerts for corporations that set it up, from their
+    refineries' mining records, read through a director login.</li>
   <li>Lets you apply for roles on a server by answering a few questions, which the server's staff then
     approve or deny.</li>
   <li>Runs a fleet calendar: fleet commanders schedule fleets, and you can say whether you're coming and
@@ -81,6 +83,14 @@ removed. The bot keeps as little as it needs to give you the right Discord roles
     sovereignty alerts (for example a structure under attack or low on fuel)</td>
     <td>Until you remove it with <code>/esi remove</code>, unlink the character, or the character moves to
     another Discord or EVE account</td></tr>
+  <tr><td>For corporations with the mining leaderboard set up: what each character mined at the
+    corporation's refineries (the character id, ore type, quantity, day, the character's corporation at
+    the time, and its ISK value). This covers every character that mines there, linked or not. Also the
+    corporation's moon extractions (refinery, moon and chunk times).</td>
+    <td>For the mining leaderboard (<code>/mining top</code> and the monthly results), which adds up each
+    member's linked characters, and for moon chunk alerts</td>
+    <td>Mining records for about 13 months (400 days); moon extractions until a day after the chunk
+    breaks up</td></tr>
   <tr><td>Only if you apply for a role with <code>/apply</code>: which role, your answers to the form, when
     you applied, and the decision (approved or denied, who decided, when, and any reason given)</td>
     <td>So the server's reviewers can decide, to stop duplicate applications and reapplying too soon after a
@@ -104,8 +114,9 @@ removed. The bot keeps as little as it needs to give you the right Discord roles
 </ul>
 
 <h2>Director logins</h2>
-<p>A director login lets the bot read only what its scopes allow: that character's notifications and its
-corporation's structures. The bot uses it only for sovereignty alerts, never shows the token to anyone,
+<p>A director login lets the bot read only what its scopes allow: that character's notifications, its
+corporation's structures, and its corporation's mining records and moon extractions. The bot uses it only
+for sovereignty and mining alerts and the mining leaderboard, never shows the token to anyone,
 and keeps it encrypted. You can delete it at any time with <code>/esi remove</code>, and you can also revoke
 the bot in your EVE account's third-party applications, after which the token stops working. Server
 managers can see which characters have a director login saved and can remove them.</p>
@@ -121,6 +132,10 @@ warfare enlistment is read from public data too.</p>
   <li><strong>Server staff:</strong> on servers you share with the bot, staff can look up the characters
     linked to a member (<code>/whois</code>) or who owns a character (<code>/whochar</code>). They only see
     members of their own server.</li>
+  <li><strong>Members of a corporation with the mining leaderboard:</strong> <code>/mining top</code> and
+    the monthly results show the ISK value each member (or unlinked character) mined at that corporation's
+    refineries. Only members with a character in one of those corporations, and server managers, can
+    run it.</li>
   <li><strong>Application reviewers:</strong> when you apply for a role, the server's reviewers see your
     answers and your linked characters in their review channel, and can list past applications.</li>
   <li><strong>Discord:</strong> your roles and nickname are visible to the server like any other roles.</li>
@@ -132,6 +147,9 @@ used for advertising.</p>
 <ul>
   <li>Use <code>/unlink</code> to remove a character. It's deleted straight away, and the roles it gave you
     are removed.</li>
+  <li>Mining records are your corporation's own refinery records, so <code>/unlink</code> doesn't delete
+    them; they just stop counting toward your Discord account. They're deleted after about 13 months, or
+    sooner if you ask by email.</li>
   <li>To have everything about you deleted, email <a href="mailto:${contactEmail}">${contactEmail}</a> from
     a contact we can match to your Discord account, or ask a server admin to pass it on.</li>
 </ul>

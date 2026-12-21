@@ -18,12 +18,19 @@ import { LinkError } from './verifier.js';
 export const DIRECTOR_SCOPES = [
   'esi-characters.read_notifications.v1', // reinforced / under attack / fuel / skyhook notifications
   'esi-corporations.read_structures.v1', // fuel and timers (in game: Station Manager or Director)
+  // Mining ledger (in game: Accountant) and moon extractions (Station Manager). Logins saved before this
+  // was added don't have it; the pollers check each login's own scopes, so those keep working for the rest.
+  'esi-industry.read_corporation_mining.v1',
 ];
 
 const SCOPE_LABELS = {
   'esi-characters.read_notifications.v1': 'read your character notifications',
   'esi-corporations.read_structures.v1': "read your corp's structures",
+  'esi-industry.read_corporation_mining.v1': "read your corp's mining records (including moon extractions)",
 };
+
+/** "read A, read B and read C" */
+const scopeList = () => DIRECTOR_SCOPES.map((s) => SCOPE_LABELS[s]).join(', ').replace(/, ([^,]*)$/, ' and $1');
 
 const CHECK_EVERY_MS = 12 * 60 * 60_000;
 const ACCESS_MARGIN_S = 60; // refresh a little before the access token expires
@@ -108,7 +115,7 @@ export class TokenVault {
     });
     this.access.set(login.characterId, { token: login.accessToken, expiresAt: login.expiresAt });
     console.log(`Saved a director login for ${login.name} (${login.characterId})`);
-    return `Saved a director login for ${login.name}. The bot can now ${DIRECTOR_SCOPES.map((s) => SCOPE_LABELS[s]).join(' and ')}. You can close this tab.`;
+    return `Saved a director login for ${login.name}. The bot can now ${scopeList()}. You can close this tab.`;
   }
 
   /**
@@ -149,7 +156,7 @@ export class TokenVault {
     try {
       const user = await this.client.users.fetch(row.discord_id);
       await user.send(
-        `⚠️ The director login you gave the bot for **${row.name}** stopped working, so sov structure alerts ` +
+        `⚠️ The director login you gave the bot for **${row.name}** stopped working, so sov and mining alerts ` +
           "may miss things. It's usually revoked on EVE's side or the character changed accounts. Run `/esi add` " +
           'again to replace it, or `/esi remove` to drop it.',
       );
@@ -224,9 +231,10 @@ export class TokenVault {
         return interaction.reply({
           ...ephemeral,
           content:
-            'Log in with a character that holds **Director** or **Station Manager** in game, and that you have ' +
+            'Log in with a character that holds **Director** or **Station Manager** (and **Accountant** for the ' +
+            'mining leaderboard) in game, and that you have ' +
             'already linked with `/verify`. This link is only for you and expires in 10 minutes.\n\n' +
-            `The bot will ${DIRECTOR_SCOPES.map((s) => SCOPE_LABELS[s]).join(' and ')}, for sov alerts only. ` +
+            `The bot will ${scopeList()}, for sov and mining alerts only. ` +
             'It keeps an encrypted login token, nothing else. Delete it any time with `/esi remove`, or revoke ' +
             "the app in your EVE account's third-party applications.",
           components: [new ActionRowBuilder().addComponents(button)],

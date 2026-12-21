@@ -122,6 +122,44 @@ CREATE TABLE IF NOT EXISTS corp_structures (
 );
 CREATE INDEX IF NOT EXISTS idx_corp_structures_corp ON corp_structures (corporation_id);
 
+-- Mining from the corp mining observers (refineries), read through director logins (see mining.js). One
+-- row per observer, character, ore type and day: ESI reports a running total for the day, so a later read
+-- replaces the quantity. corporation_id is the corp that owns the observer. isk is quantity times the
+-- type's price when the row was last written (NULL until a price is known).
+CREATE TABLE IF NOT EXISTS mining_ledger (
+  observer_id             INTEGER NOT NULL,
+  character_id            INTEGER NOT NULL,
+  type_id                 INTEGER NOT NULL,
+  day                     TEXT    NOT NULL,
+  corporation_id          INTEGER NOT NULL,
+  recorded_corporation_id INTEGER,
+  quantity                INTEGER NOT NULL,
+  isk                     REAL,
+  updated_at              INTEGER NOT NULL,
+  PRIMARY KEY (observer_id, character_id, type_id, day)
+);
+CREATE INDEX IF NOT EXISTS idx_mining_ledger_day ON mining_ledger (day);
+
+-- ESI /markets/prices, refreshed with the mining poll. price is adjusted_price, or average_price when
+-- CCP has no adjusted price for the type.
+CREATE TABLE IF NOT EXISTS market_prices (
+  type_id    INTEGER PRIMARY KEY,
+  price      REAL    NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+-- Moon extractions of corps in a mining block. notified counts the alerts already sent (heads-up, arrival).
+CREATE TABLE IF NOT EXISTS moon_extractions (
+  structure_id   INTEGER NOT NULL,
+  chunk_arrival  INTEGER NOT NULL,
+  corporation_id INTEGER NOT NULL,
+  moon_id        INTEGER NOT NULL,
+  started_at     INTEGER NOT NULL,
+  natural_decay  INTEGER NOT NULL,
+  notified       INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (structure_id, chunk_arrival)
+);
+
 -- Scheduled fleets. reminded counts the reminders already sent; status is 'scheduled' or 'cancelled'.
 -- channel_id/message_id point at the fleet's post, which carries the RSVP buttons.
 CREATE TABLE IF NOT EXISTS fleets (
@@ -583,6 +621,120 @@ export class Store {
     }
   }
 
+  // --- Mining ledger, prices and moon extractions (see mining.js) ---
+
+  /** Replaces the market price list in one transaction. rows: [{ type_id, price }]. */
+  replacePrices(rows) {
+    const insert = this.db.prepare(
+      'INSERT INTO market_prices (type_id, price, updated_at) VALUES (?, ?, ?) ON CONFLICT (type_id) DO UPDATE SET price = excluded.price, updated_at = excluded.updated_at',
+    );
+    inTransaction(this.db, () => {
+      for (const r of rows) insert.run(r.type_id, r.price, now());
+    });
+  }
+
+  /** Map<typeId, price> for the given types (all of them with no argument). */
+  prices(typeIds) {
+    const rows = this.db.prepare('SELECT type_id, price FROM market_prices').all();
+    const all = new Map(rows.map((r) => [r.type_id, r.price]));
+    return typeIds ? new Map(typeIds.filter((id) => all.has(id)).map((id) => [id, all.get(id)])) : all;
+  }
+
+  /**
+   * Saves ledger rows from one observer. A row seen before has its quantity replaced, since ESI reports
+   * a running total for each day. Its value is only redone when the quantity changes, so a finished day
+   * keeps the price from around when it was mined. Returns how many rows were new or changed.
+   */
+  saveMiningRows(observerId, corporationId, rows) {
+    const prices = this.prices([...new Set(rows.map((r) => r.type_id))]);
+    const upsert = this.db.prepare(
+      `INSERT INTO mining_ledger (observer_id, character_id, type_id, day, corporation_id, recorded_corporation_id, quantity, isk, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT (observer_id, character_id, type_id, day) DO UPDATE SET
+         quantity = excluded.quantity, isk = excluded.isk, recorded_corporation_id = excluded.recorded_corporation_id,
+         updated_at = excluded.updated_at
+       WHERE quantity != excluded.quantity OR (isk IS NULL AND excluded.isk IS NOT NULL)`,
+    );
+    let changed = 0;
+    inTransaction(this.db, () => {
+      for (const r of rows) {
+        const price = prices.get(r.type_id);
+        changed += upsert.run(observerId, r.character_id, r.type_id, r.day, corporationId, r.recorded_corporation_id ?? null,
+          r.quantity, price == null ? null : r.quantity * price, now()).changes;
+      }
+    });
+    return changed;
+  }
+
+  /** Values ledger rows that had no price when they were saved. */
+  priceUnvaluedMining() {
+    this.db.exec(
+      `UPDATE mining_ledger SET isk = quantity * (SELECT price FROM market_prices p WHERE p.type_id = mining_ledger.type_id)
+       WHERE isk IS NULL AND type_id IN (SELECT type_id FROM market_prices)`,
+    );
+  }
+
+  pruneMining(beforeDay) {
+    this.db.prepare('DELETE FROM mining_ledger WHERE day < ?').run(beforeDay);
+  }
+
+  /**
+   * ISK mined at the given corps' observers from day `from` up to (not including) `to`, best first. Linked
+   * characters are summed per Discord member; others stand alone. Days are YYYY-MM-DD, null for no limit.
+   */
+  miningTotals(corporationIds, from, to) {
+    const ids = [...corporationIds];
+    if (!ids.length) return [];
+    return this.db
+      .prepare(
+        `SELECT c.discord_id, CASE WHEN c.discord_id IS NULL THEN l.character_id END AS character_id,
+                SUM(IFNULL(l.isk, 0)) AS isk, SUM(l.quantity) AS quantity, COUNT(DISTINCT l.character_id) AS characters
+         FROM mining_ledger l LEFT JOIN characters c ON c.character_id = l.character_id
+         WHERE l.corporation_id IN (${ids.map(() => '?').join(',')}) AND l.day >= IFNULL(?, '') AND l.day < IFNULL(?, '9999')
+         GROUP BY IFNULL('d' || c.discord_id, 'c' || l.character_id)
+         ORDER BY isk DESC, quantity DESC`,
+      )
+      .all(...ids, from ?? null, to ?? null);
+  }
+
+  moonExtractions(corporationIds) {
+    const ids = [...corporationIds];
+    if (!ids.length) return [];
+    return this.db
+      .prepare(`SELECT * FROM moon_extractions WHERE corporation_id IN (${ids.map(() => '?').join(',')}) ORDER BY chunk_arrival`)
+      .all(...ids);
+  }
+
+  /**
+   * Saves one corp's current extractions, keeping what was already sent for each. Extractions gone from
+   * the list before their chunk arrived were cancelled and are dropped. Ones whose chunk already arrived
+   * stay until their alerts are sent, since ESI drops an extraction once its chunk is in.
+   */
+  saveMoonExtractions(corporationId, rows, at = now()) {
+    const upsert = this.db.prepare(
+      `INSERT INTO moon_extractions (structure_id, chunk_arrival, corporation_id, moon_id, started_at, natural_decay)
+       VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT (structure_id, chunk_arrival) DO UPDATE SET moon_id = excluded.moon_id, natural_decay = excluded.natural_decay`,
+    );
+    inTransaction(this.db, () => {
+      const keep = new Set(rows.map((r) => `${r.structure_id}:${r.chunk_arrival}`));
+      for (const old of this.moonExtractions([corporationId])) {
+        if (old.chunk_arrival > at && !keep.has(`${old.structure_id}:${old.chunk_arrival}`)) {
+          this.db.prepare('DELETE FROM moon_extractions WHERE structure_id = ? AND chunk_arrival = ?').run(old.structure_id, old.chunk_arrival);
+        }
+      }
+      for (const r of rows) upsert.run(r.structure_id, r.chunk_arrival, corporationId, r.moon_id, r.started_at, r.natural_decay);
+    });
+  }
+
+  setMoonNotified(structureId, chunkArrival, notified) {
+    this.db.prepare('UPDATE moon_extractions SET notified = ? WHERE structure_id = ? AND chunk_arrival = ?').run(notified, structureId, chunkArrival);
+  }
+
+  pruneMoonExtractions(before) {
+    this.db.prepare('DELETE FROM moon_extractions WHERE natural_decay < ?').run(before);
+  }
+
   // --- Role applications ---
 
   /** Saves a new pending application, or returns null if one for this role is already pending. */
@@ -783,5 +935,17 @@ export class Store {
     this.db
       .prepare('INSERT INTO bot_state (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value')
       .run(key, value);
+  }
+}
+
+/** Runs fn inside BEGIN/COMMIT, rolling back if it throws. */
+function inTransaction(db, fn) {
+  db.exec('BEGIN');
+  try {
+    fn();
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
   }
 }

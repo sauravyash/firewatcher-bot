@@ -128,13 +128,47 @@ CREATE TABLE IF NOT EXISTS bot_state (
   value TEXT NOT NULL
 );
 
--- Single-use links that /manage-roles hands out.
+-- Single-use sign-in links that /manage-roles (purpose 'roles') and /doctrines (purpose 'doctrines')
+-- hand out. Older databases get the purpose column from migrate().
 CREATE TABLE IF NOT EXISTS panel_links (
   token      TEXT PRIMARY KEY,
   guild_id   TEXT    NOT NULL,
   discord_id TEXT    NOT NULL,
-  created_at INTEGER NOT NULL
+  created_at INTEGER NOT NULL,
+  purpose    TEXT    NOT NULL DEFAULT 'roles'
 );
+
+-- Doctrines on a server and their fits (see doctrines.js). type_ids holds the item type ids found in the
+-- fit's EFT text, resolved once when it's saved, as JSON { "lowercased name": id }.
+CREATE TABLE IF NOT EXISTS doctrines (
+  id              INTEGER PRIMARY KEY,
+  guild_id        TEXT    NOT NULL,
+  name            TEXT    NOT NULL,
+  description     TEXT    NOT NULL DEFAULT '',
+  fleet_role      TEXT    NOT NULL DEFAULT '',
+  created_at      INTEGER NOT NULL,
+  updated_at      INTEGER NOT NULL,
+  updated_by      TEXT    NOT NULL,
+  updated_by_name TEXT    NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS doctrine_fits (
+  id              INTEGER PRIMARY KEY,
+  doctrine_id     INTEGER NOT NULL,
+  name            TEXT    NOT NULL,
+  ship_type_id    INTEGER NOT NULL,
+  ship_name       TEXT    NOT NULL,
+  role            TEXT    NOT NULL,
+  eft             TEXT    NOT NULL,
+  type_ids        TEXT    NOT NULL,
+  notes           TEXT    NOT NULL DEFAULT '',
+  min_skills      TEXT    NOT NULL DEFAULT '',
+  created_at      INTEGER NOT NULL,
+  updated_at      INTEGER NOT NULL,
+  updated_by      TEXT    NOT NULL,
+  updated_by_name TEXT    NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_doctrine_fits_doctrine ON doctrine_fits (doctrine_id);
 `;
 
 const now = () => Math.floor(Date.now() / 1000);
@@ -151,6 +185,9 @@ export class Store {
     const columns = (table) => this.db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name);
     if (!columns('pending_logins').includes('purpose')) {
       this.db.exec("ALTER TABLE pending_logins ADD COLUMN purpose TEXT NOT NULL DEFAULT 'verify'");
+    }
+    if (!columns('panel_links').includes('purpose')) {
+      this.db.exec("ALTER TABLE panel_links ADD COLUMN purpose TEXT NOT NULL DEFAULT 'roles'");
     }
   }
 
@@ -259,18 +296,21 @@ export class Store {
       .run(corporationId, allianceId, characterId);
   }
 
-  // --- Role manager sign-in links (same single-use pattern as the SSO state) ---
+  // --- Web sign-in links (same single-use pattern as the SSO state) ---
 
-  addPanelLink(token, guildId, discordId) {
+  addPanelLink(token, guildId, discordId, purpose = 'roles') {
     this.db.prepare('DELETE FROM panel_links WHERE created_at < ?').run(now() - PENDING_TTL_SECONDS);
     this.db
-      .prepare('INSERT INTO panel_links (token, guild_id, discord_id, created_at) VALUES (?, ?, ?, ?)')
-      .run(token, guildId, discordId, now());
+      .prepare('INSERT INTO panel_links (token, guild_id, discord_id, created_at, purpose) VALUES (?, ?, ?, ?, ?)')
+      .run(token, guildId, discordId, now(), purpose);
   }
 
-  /** Single use: returns { guildId, discordId } for a valid link and deletes it. */
-  popPanelLink(token) {
-    const row = this.db.prepare('SELECT * FROM panel_links WHERE token = ?').get(token);
+  /**
+   * Single use: returns { guildId, discordId } for a valid link and deletes it. A link only works for
+   * the page it was made for, so a doctrines link can't open the role manager.
+   */
+  popPanelLink(token, purpose = 'roles') {
+    const row = this.db.prepare('SELECT * FROM panel_links WHERE token = ? AND purpose = ?').get(token, purpose);
     if (!row) return null;
     this.db.prepare('DELETE FROM panel_links WHERE token = ?').run(token);
     if (row.created_at < now() - PENDING_TTL_SECONDS) return null;
@@ -524,6 +564,99 @@ export class Store {
       this.db.exec('ROLLBACK');
       throw err;
     }
+  }
+
+  // --- Doctrines ---
+
+  doctrines(guildId) {
+    return this.db.prepare('SELECT * FROM doctrines WHERE guild_id = ? ORDER BY name COLLATE NOCASE').all(guildId);
+  }
+
+  doctrine(guildId, id) {
+    return this.db.prepare('SELECT * FROM doctrines WHERE guild_id = ? AND id = ?').get(guildId, id);
+  }
+
+  addDoctrine(guildId, { name, description, fleetRole }, actor) {
+    const { lastInsertRowid } = this.db
+      .prepare(
+        `INSERT INTO doctrines (guild_id, name, description, fleet_role, created_at, updated_at, updated_by, updated_by_name)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(guildId, name, description ?? '', fleetRole ?? '', now(), now(), actor.id, actor.name);
+    return Number(lastInsertRowid);
+  }
+
+  updateDoctrine(guildId, id, { name, description, fleetRole }, actor) {
+    return this.db
+      .prepare(
+        `UPDATE doctrines SET name = ?, description = ?, fleet_role = ?, updated_at = ?, updated_by = ?, updated_by_name = ?
+         WHERE guild_id = ? AND id = ?`,
+      )
+      .run(name, description ?? '', fleetRole ?? '', now(), actor.id, actor.name, guildId, id).changes > 0;
+  }
+
+  /** Removes a doctrine and its fits. */
+  removeDoctrine(guildId, id) {
+    this.db.exec('BEGIN');
+    try {
+      const { changes } = this.db.prepare('DELETE FROM doctrines WHERE guild_id = ? AND id = ?').run(guildId, id);
+      if (changes) this.db.prepare('DELETE FROM doctrine_fits WHERE doctrine_id = ?').run(id);
+      this.db.exec('COMMIT');
+      return changes > 0;
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  /** Fits of one doctrine, or of every doctrine on a server with guildId. */
+  doctrineFits({ doctrineId, guildId }) {
+    if (doctrineId != null) return this.db.prepare('SELECT * FROM doctrine_fits WHERE doctrine_id = ? ORDER BY id').all(doctrineId);
+    return this.db
+      .prepare('SELECT f.* FROM doctrine_fits f JOIN doctrines d ON d.id = f.doctrine_id WHERE d.guild_id = ? ORDER BY f.id')
+      .all(guildId);
+  }
+
+  doctrineFit(doctrineId, id) {
+    return this.db.prepare('SELECT * FROM doctrine_fits WHERE doctrine_id = ? AND id = ?').get(doctrineId, id);
+  }
+
+  /** fit: { name, shipTypeId, shipName, role, eft, typeIds, notes, minSkills }. typeIds is stored as JSON. */
+  addDoctrineFit(doctrineId, fit, actor) {
+    const { lastInsertRowid } = this.db
+      .prepare(
+        `INSERT INTO doctrine_fits (doctrine_id, name, ship_type_id, ship_name, role, eft, type_ids, notes, min_skills,
+           created_at, updated_at, updated_by, updated_by_name)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(doctrineId, fit.name, fit.shipTypeId, fit.shipName, fit.role, fit.eft, JSON.stringify(fit.typeIds),
+        fit.notes ?? '', fit.minSkills ?? '', now(), now(), actor.id, actor.name);
+    this.touchDoctrine(doctrineId, actor);
+    return Number(lastInsertRowid);
+  }
+
+  updateDoctrineFit(doctrineId, id, fit, actor) {
+    const { changes } = this.db
+      .prepare(
+        `UPDATE doctrine_fits SET name = ?, ship_type_id = ?, ship_name = ?, role = ?, eft = ?, type_ids = ?, notes = ?,
+           min_skills = ?, updated_at = ?, updated_by = ?, updated_by_name = ?
+         WHERE doctrine_id = ? AND id = ?`,
+      )
+      .run(fit.name, fit.shipTypeId, fit.shipName, fit.role, fit.eft, JSON.stringify(fit.typeIds), fit.notes ?? '',
+        fit.minSkills ?? '', now(), actor.id, actor.name, doctrineId, id);
+    if (changes) this.touchDoctrine(doctrineId, actor);
+    return changes > 0;
+  }
+
+  removeDoctrineFit(doctrineId, id, actor) {
+    const { changes } = this.db.prepare('DELETE FROM doctrine_fits WHERE doctrine_id = ? AND id = ?').run(doctrineId, id);
+    if (changes) this.touchDoctrine(doctrineId, actor);
+    return changes > 0;
+  }
+
+  /** A change to a fit counts as a change to its doctrine, so "last updated" covers both. */
+  touchDoctrine(id, actor) {
+    this.db.prepare('UPDATE doctrines SET updated_at = ?, updated_by = ?, updated_by_name = ? WHERE id = ?').run(now(), actor.id, actor.name, id);
   }
 
   // --- Small persistent state ---

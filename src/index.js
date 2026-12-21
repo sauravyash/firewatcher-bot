@@ -16,6 +16,7 @@ import { RoleManager, manageRolesCommand } from './panel.js';
 import { SovWatcher, sovCommands } from './sov.js';
 import { TokenVault, esiCommands } from './vault.js';
 import { StructureWatcher } from './structures.js';
+import { DoctrineLibrary, doctrinesCommand } from './doctrines.js';
 
 // GuildMembers (privileged: enable "Server Members Intent" in the Developer Portal) is only for join
 // events. Members are still fetched one at a time over REST when needed. GuildMessages is for the verify
@@ -30,7 +31,8 @@ const roleManager = config.manager ? new RoleManager({ client, store, eve, verif
 const sovWatcher = new SovWatcher({ client, store, eve, verifier });
 const vault = new TokenVault({ client, store, eve, verifier, key: config.tokenKey });
 sovWatcher.structures = new StructureWatcher({ store, eve, vault, sovWatcher });
-const deps = { store, eve, verifier, roleManager, sovWatcher, vault, config };
+const doctrines = new DoctrineLibrary({ client, store, eve, verifier, config });
+const deps = { store, eve, verifier, roleManager, sovWatcher, vault, doctrines, config };
 
 client.once(Events.ClientReady, async (c) => {
   console.log(`Logged in as ${c.user.tag}`);
@@ -42,6 +44,8 @@ client.once(Events.ClientReady, async (c) => {
       const commands = [...commandData];
       if (guildId === config.manager?.guildId) commands.push(manageRolesCommand);
       if (config.guilds.get(guildId).sov) commands.push(...sovCommands, ...(vault.enabled ? esiCommands : []));
+      // /doctrines only on servers with a "doctrines" block.
+      if (config.guilds.get(guildId).doctrines) commands.push(doctrinesCommand);
       await guild.commands.set(commands);
       console.log(`Serving ${guild.name} (${guildId})`);
     } catch (err) {

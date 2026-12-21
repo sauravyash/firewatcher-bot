@@ -120,6 +120,7 @@ and `corpRoles` need the file.
 | `/sov structures` | Sov ops | Corp structures seen through [director logins](#director-logins), least fuel first, with any running timer |
 | `/esi add` | Directors | Save a [director login](#director-logins) for one of your linked characters |
 | `/esi list`, `/esi remove <character>` | Directors | Your saved director logins (server managers see and can remove everyone's on the server) |
+| `/doctrines` | Members | A private sign-in link to the [doctrine pages](#doctrines) |
 
 ## Sov alerts and timers
 
@@ -213,6 +214,42 @@ How the logins are kept:
   refuses is marked as stopped and its owner gets a DM.
 - A login is deleted with `/esi remove`, when its character is unlinked, or when the character moves to
   another Discord account or EVE account.
+
+## Doctrines
+
+Add a `doctrines` block to a server in `guilds.json` to put the alliance's doctrine fits on the website:
+
+```json
+"doctrines": {
+  "viewerRoleIds": ["111111111111111111"],
+  "editorRoleIds": ["222222222222222222", "333333333333333333"]
+}
+```
+
+| Field | What |
+|---|---|
+| `viewerRoleIds` | Who can see the doctrines, for example the Member role. Required: fits tell hostiles what you fly, so the pages are never public. |
+| `editorRoleIds` (optional) | Who can add, edit and remove doctrines and fits, for example the FC roles. Members with Manage Server always can. Editors can also see everything. |
+
+Members run `/doctrines` in Discord and get a private, single-use link (valid 10 minutes) to
+`/doctrines` on the bot's website (`PUBLIC_URL`, by default the host in `EVE_CALLBACK_URL`). It signs
+them in for 7 days. Their roles are re-checked with Discord at least once a minute, so someone who
+loses the Member role is signed out straight away. Without a sign-in, `/doctrines` only explains how
+to get one.
+
+- **`/doctrines`** lists every doctrine with its role in fleet, description and ships.
+- **`/doctrines/<id>`** shows one doctrine's fits, DPS first, then logi, tackle and the rest. Each fit
+  shows its ship and modules with their icons, the pilot notes, optional minimum skills, and the fit
+  in EFT format with a **Copy EFT** button. In EVE, open the fitting window and use **Import from
+  clipboard** to paste it.
+- **Editing.** Editors see the forms on the same pages. Paste a fit in EFT format (in EVE: fitting
+  window → Copy to clipboard; in Pyfa: Export → EFT). The bot checks every ship, module and charge
+  name with ESI when the fit is saved, so typos are caught straight away, and remembers their type
+  ids for the icons. Mutated (abyssal) modules aren't supported.
+
+Changes to the block apply on the next sync. `/doctrines` is registered at startup, so **restart the
+bot after adding a `doctrines` block to a server for the first time.** Deploy the code before adding
+the block, since older code rejects the unknown field.
 
 ## Role manager panel
 

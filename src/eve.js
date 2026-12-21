@@ -191,6 +191,32 @@ export class EveClient {
     return new Map(ids.filter((id) => this.nameCache.has(id)).map((id) => [id, this.nameCache.get(id)]));
   }
 
+  /**
+   * Item type ids for exact type names (ships, modules, charges...), the reverse of names(). Cached for good
+   * like names(). Returns Map<lowercased name, id>; names ESI doesn't know are left out.
+   */
+  async typeIds(names) {
+    this.typeIdCache ??= new Map();
+    const missing = [...new Set(names.map((n) => n.toLowerCase()))].filter((n) => n && !this.typeIdCache.has(n));
+    // ESI takes at most 500 names per call.
+    for (let i = 0; i < missing.length; i += 500) {
+      let found;
+      try {
+        found = await this.esi('/universe/ids/', { method: 'POST', body: JSON.stringify(missing.slice(i, i + 500)) });
+      } catch (err) {
+        if (err.status === 404) continue; // none of them matched
+        throw err;
+      }
+      for (const row of found.inventory_types ?? []) this.typeIdCache.set(row.name.toLowerCase(), row.id);
+    }
+    const result = new Map();
+    for (const name of names) {
+      const id = this.typeIdCache.get(name.toLowerCase());
+      if (id) result.set(name.toLowerCase(), id);
+    }
+    return result;
+  }
+
   async ticker(kind, id) {
     return id ? (await this.info(kind, id)).ticker : '';
   }

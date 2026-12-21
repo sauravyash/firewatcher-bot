@@ -160,6 +160,40 @@ CREATE TABLE IF NOT EXISTS moon_extractions (
   PRIMARY KEY (structure_id, chunk_arrival)
 );
 
+-- Scheduled fleets. reminded counts the reminders already sent; status is 'scheduled' or 'cancelled'.
+-- channel_id/message_id point at the fleet's post, which carries the RSVP buttons.
+CREATE TABLE IF NOT EXISTS fleets (
+  id            INTEGER PRIMARY KEY,
+  guild_id      TEXT    NOT NULL,
+  name          TEXT    NOT NULL,
+  type          TEXT    NOT NULL,
+  starts_at     INTEGER NOT NULL,
+  doctrine      TEXT    NOT NULL DEFAULT '',
+  formup        TEXT    NOT NULL DEFAULT '',
+  comms         TEXT    NOT NULL DEFAULT '',
+  notes         TEXT    NOT NULL DEFAULT '',
+  fc_id         TEXT    NOT NULL,
+  ping          INTEGER NOT NULL DEFAULT 1,
+  status        TEXT    NOT NULL DEFAULT 'scheduled',
+  cancel_reason TEXT    NOT NULL DEFAULT '',
+  channel_id    TEXT,
+  message_id    TEXT,
+  reminded      INTEGER NOT NULL DEFAULT 0,
+  created_by    TEXT    NOT NULL,
+  created_at    INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_fleets_guild_start ON fleets (guild_id, starts_at);
+
+-- Who said they're coming to a fleet: status is 'yes', 'maybe' or 'no'. Foreign keys are off in this
+-- database, so the store deletes these along with their fleet.
+CREATE TABLE IF NOT EXISTS fleet_rsvps (
+  fleet_id   INTEGER NOT NULL,
+  discord_id TEXT    NOT NULL,
+  status     TEXT    NOT NULL,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (fleet_id, discord_id)
+);
+
 -- Small bits of bot state that survive restarts, such as the id of each timer board message.
 CREATE TABLE IF NOT EXISTS bot_state (
   key   TEXT PRIMARY KEY,
@@ -173,6 +207,29 @@ CREATE TABLE IF NOT EXISTS panel_links (
   discord_id TEXT    NOT NULL,
   created_at INTEGER NOT NULL
 );
+
+-- Role applications (see applications.js). answers is JSON [{ question, answer }]. A pending one blocks
+-- another for the same role. An approved one is a grant once granted_at is set (the role was actually
+-- added), until ended_at (the member no longer had the role); the verifier's role sync never takes away
+-- a role that's under a grant.
+CREATE TABLE IF NOT EXISTS applications (
+  id                INTEGER PRIMARY KEY,
+  guild_id          TEXT    NOT NULL,
+  discord_id        TEXT    NOT NULL,
+  role_id           TEXT    NOT NULL,
+  answers           TEXT    NOT NULL,
+  status            TEXT    NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'denied')),
+  created_at        INTEGER NOT NULL,
+  review_channel_id TEXT,
+  review_message_id TEXT,
+  decided_by        TEXT,
+  decided_at        INTEGER,
+  reason            TEXT,
+  granted_at        INTEGER,
+  ended_at          INTEGER
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_applications_pending ON applications (guild_id, discord_id, role_id) WHERE status = 'pending';
+CREATE INDEX IF NOT EXISTS idx_applications_member ON applications (guild_id, discord_id);
 `;
 
 const now = () => Math.floor(Date.now() / 1000);
@@ -676,6 +733,196 @@ export class Store {
 
   pruneMoonExtractions(before) {
     this.db.prepare('DELETE FROM moon_extractions WHERE natural_decay < ?').run(before);
+  }
+
+  // --- Role applications ---
+
+  /** Saves a new pending application, or returns null if one for this role is already pending. */
+  addApplication(guildId, discordId, roleId, answers) {
+    const { changes, lastInsertRowid } = this.db
+      .prepare(
+        `INSERT INTO applications (guild_id, discord_id, role_id, answers, created_at) VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT DO NOTHING`,
+      )
+      .run(guildId, discordId, roleId, JSON.stringify(answers), now());
+    return changes ? this.application(guildId, Number(lastInsertRowid)) : null;
+  }
+
+  /** With answers parsed. */
+  application(guildId, id) {
+    const row = this.db.prepare('SELECT * FROM applications WHERE guild_id = ? AND id = ?').get(guildId, id);
+    return row ? { ...row, answers: JSON.parse(row.answers) } : null;
+  }
+
+  /** Newest first. Filters: status, discordId. */
+  applications(guildId, { status, discordId, limit = 25 } = {}) {
+    return this.db
+      .prepare(
+        `SELECT * FROM applications WHERE guild_id = ? AND (? IS NULL OR status = ?) AND (? IS NULL OR discord_id = ?)
+         ORDER BY id DESC LIMIT ?`,
+      )
+      .all(guildId, status ?? null, status ?? null, discordId ?? null, discordId ?? null, limit)
+      .map((row) => ({ ...row, answers: JSON.parse(row.answers) }));
+  }
+
+  pendingApplication(guildId, discordId, roleId) {
+    return this.db
+      .prepare("SELECT * FROM applications WHERE guild_id = ? AND discord_id = ? AND role_id = ? AND status = 'pending'")
+      .get(guildId, discordId, roleId);
+  }
+
+  /** The member's latest denial for this role, for the cooldown. */
+  lastDenial(guildId, discordId, roleId) {
+    return this.db
+      .prepare(
+        `SELECT * FROM applications WHERE guild_id = ? AND discord_id = ? AND role_id = ? AND status = 'denied'
+         ORDER BY decided_at DESC LIMIT 1`,
+      )
+      .get(guildId, discordId, roleId);
+  }
+
+  /** Forgets an application whose review message couldn't be posted. */
+  removeApplication(guildId, id) {
+    this.db.prepare('DELETE FROM applications WHERE guild_id = ? AND id = ?').run(guildId, id);
+  }
+
+  setReviewMessage(id, channelId, messageId) {
+    this.db.prepare('UPDATE applications SET review_channel_id = ?, review_message_id = ? WHERE id = ?').run(channelId, messageId, id);
+  }
+
+  /**
+   * Moves a pending application to 'approved' or 'denied'. Only the first of two reviewers clicking at
+   * once wins: false means it was no longer pending.
+   */
+  decideApplication(guildId, id, status, deciderId, reason = null) {
+    return this.db
+      .prepare(
+        `UPDATE applications SET status = ?, decided_by = ?, decided_at = ?, reason = ?
+         WHERE guild_id = ? AND id = ? AND status = 'pending'`,
+      )
+      .run(status, deciderId, now(), reason, guildId, id).changes > 0;
+  }
+
+  /** Puts an approval back to pending when the role couldn't be added. */
+  reopenApplication(guildId, id) {
+    this.db
+      .prepare(
+        `UPDATE applications SET status = 'pending', decided_by = NULL, decided_at = NULL, reason = NULL
+         WHERE guild_id = ? AND id = ? AND status = 'approved' AND granted_at IS NULL`,
+      )
+      .run(guildId, id);
+  }
+
+  /** The role was added: from now on the role sync leaves it alone. */
+  markGranted(guildId, id) {
+    this.db.prepare("UPDATE applications SET granted_at = ? WHERE guild_id = ? AND id = ? AND status = 'approved'").run(now(), guildId, id);
+  }
+
+  /** Role ids this member holds through an approved application on this server. */
+  grantedRoles(guildId, discordId) {
+    const rows = this.db
+      .prepare(
+        `SELECT DISTINCT role_id FROM applications WHERE guild_id = ? AND discord_id = ? AND status = 'approved'
+           AND granted_at IS NOT NULL AND ended_at IS NULL`,
+      )
+      .all(guildId, discordId);
+    return new Set(rows.map((r) => r.role_id));
+  }
+
+  /** The member no longer has the role (staff removed it, or they left): the grant is over. */
+  endGrants(guildId, discordId, roleId) {
+    this.db
+      .prepare(
+        `UPDATE applications SET ended_at = ? WHERE guild_id = ? AND discord_id = ? AND role_id = ?
+           AND status = 'approved' AND granted_at IS NOT NULL AND ended_at IS NULL`,
+      )
+      .run(now(), guildId, discordId, roleId);
+  }
+
+  // --- Fleet calendar ---
+
+  addFleet(guildId, { name, type, startsAt, doctrine, formup, comms, notes, fcId, ping, createdBy }) {
+    const { lastInsertRowid } = this.db
+      .prepare(
+        `INSERT INTO fleets (guild_id, name, type, starts_at, doctrine, formup, comms, notes, fc_id, ping, created_by, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(guildId, name, type, startsAt, doctrine, formup, comms, notes, fcId, ping ? 1 : 0, createdBy, now());
+    return this.fleet(guildId, Number(lastInsertRowid));
+  }
+
+  fleet(guildId, id) {
+    return this.db.prepare('SELECT * FROM fleets WHERE guild_id = ? AND id = ?').get(guildId, id);
+  }
+
+  /** Scheduled (not cancelled) fleets forming up at or after `since`, soonest first. */
+  upcomingFleets(guildId, since) {
+    return this.db
+      .prepare("SELECT * FROM fleets WHERE guild_id = ? AND status = 'scheduled' AND starts_at >= ? ORDER BY starts_at, id")
+      .all(guildId, since);
+  }
+
+  /** Changes the given columns. A new start time resets the reminders. */
+  updateFleet(guildId, id, fields) {
+    const allowed = ['name', 'doctrine', 'formup', 'comms', 'notes', 'fc_id', 'starts_at'];
+    const cols = Object.keys(fields).filter((c) => allowed.includes(c));
+    if (cols.length) {
+      const reset = cols.includes('starts_at') ? ', reminded = 0' : '';
+      this.db
+        .prepare(`UPDATE fleets SET ${cols.map((c) => `${c} = ?`).join(', ')}${reset} WHERE guild_id = ? AND id = ?`)
+        .run(...cols.map((c) => fields[c]), guildId, id);
+    }
+    return this.fleet(guildId, id);
+  }
+
+  setFleetMessage(id, channelId, messageId) {
+    this.db.prepare('UPDATE fleets SET channel_id = ?, message_id = ? WHERE id = ?').run(channelId, messageId, id);
+    return this.db.prepare('SELECT * FROM fleets WHERE id = ?').get(id);
+  }
+
+  setFleetReminded(id, reminded) {
+    this.db.prepare('UPDATE fleets SET reminded = ? WHERE id = ?').run(reminded, id);
+  }
+
+  cancelFleet(guildId, id, reason) {
+    this.db.prepare("UPDATE fleets SET status = 'cancelled', cancel_reason = ? WHERE guild_id = ? AND id = ?").run(reason, guildId, id);
+    return this.fleet(guildId, id);
+  }
+
+  removeFleet(guildId, id) {
+    this.db.prepare('DELETE FROM fleet_rsvps WHERE fleet_id IN (SELECT id FROM fleets WHERE guild_id = ? AND id = ?)').run(guildId, id);
+    this.db.prepare('DELETE FROM fleets WHERE guild_id = ? AND id = ?').run(guildId, id);
+  }
+
+  /** Forgets fleets (and their RSVPs) that formed up before `before`. */
+  pruneFleets(before) {
+    this.db.prepare('DELETE FROM fleet_rsvps WHERE fleet_id IN (SELECT id FROM fleets WHERE starts_at < ?)').run(before);
+    this.db.prepare('DELETE FROM fleets WHERE starts_at < ?').run(before);
+  }
+
+  rsvps(fleetId) {
+    return this.db.prepare('SELECT * FROM fleet_rsvps WHERE fleet_id = ?').all(fleetId);
+  }
+
+  rsvp(fleetId, discordId) {
+    return this.db.prepare('SELECT * FROM fleet_rsvps WHERE fleet_id = ? AND discord_id = ?').get(fleetId, discordId);
+  }
+
+  rsvpCount(fleetId, status) {
+    return this.db.prepare('SELECT count(*) AS n FROM fleet_rsvps WHERE fleet_id = ? AND status = ?').get(fleetId, status).n;
+  }
+
+  setRsvp(fleetId, discordId, status) {
+    this.db
+      .prepare(
+        `INSERT INTO fleet_rsvps (fleet_id, discord_id, status, updated_at) VALUES (?, ?, ?, ?)
+         ON CONFLICT (fleet_id, discord_id) DO UPDATE SET status = excluded.status, updated_at = excluded.updated_at`,
+      )
+      .run(fleetId, discordId, status, now());
+  }
+
+  removeRsvp(fleetId, discordId) {
+    this.db.prepare('DELETE FROM fleet_rsvps WHERE fleet_id = ? AND discord_id = ?').run(fleetId, discordId);
   }
 
   // --- Small persistent state ---

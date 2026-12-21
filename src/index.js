@@ -17,6 +17,8 @@ import { SovWatcher, sovCommands } from './sov.js';
 import { TokenVault, esiCommands } from './vault.js';
 import { StructureWatcher } from './structures.js';
 import { MiningWatcher, miningCommands } from './mining.js';
+import { ApplicationDesk, applicationCommands } from './applications.js';
+import { FleetCalendar, fleetCommands } from './fleets.js';
 
 // GuildMembers (privileged: enable "Server Members Intent" in the Developer Portal) is only for join
 // events. Members are still fetched one at a time over REST when needed. GuildMessages is for the verify
@@ -32,7 +34,9 @@ const sovWatcher = new SovWatcher({ client, store, eve, verifier });
 const vault = new TokenVault({ client, store, eve, verifier, key: config.tokenKey });
 sovWatcher.structures = new StructureWatcher({ store, eve, vault, sovWatcher });
 const mining = new MiningWatcher({ client, store, eve, vault, verifier });
-const deps = { store, eve, verifier, roleManager, sovWatcher, vault, config, mining };
+const applications = new ApplicationDesk({ client, store, eve, verifier });
+const fleetCalendar = new FleetCalendar({ client, store, verifier });
+const deps = { store, eve, verifier, roleManager, sovWatcher, vault, applications, fleetCalendar, mining, config };
 
 client.once(Events.ClientReady, async (c) => {
   console.log(`Logged in as ${c.user.tag}`);
@@ -40,12 +44,16 @@ client.once(Events.ClientReady, async (c) => {
     try {
       const guild = await c.guilds.fetch(guildId);
       // Guild-scoped commands show up instantly. /manage-roles only exists on the role manager's server,
-      // and /timer, /sov and /esi only on servers with a "sov" block (/esi also needs TOKEN_KEY).
+      // /timer, /sov and /esi only on servers with a "sov" block (/esi also needs TOKEN_KEY), and /fleet
+      // only on servers with a "fleets" block.
       const commands = [...commandData];
       if (guildId === config.manager?.guildId) commands.push(manageRolesCommand);
       if (config.guilds.get(guildId).sov) commands.push(...sovCommands, ...(vault.enabled ? esiCommands : []));
       // /mining on servers with a "mining" block; its data comes through director logins, so it needs TOKEN_KEY.
       if (config.guilds.get(guildId).mining && vault.enabled) commands.push(...miningCommands);
+      // /apply and /applications only on servers with an "applications" block.
+      if (config.guilds.get(guildId).applications) commands.push(...applicationCommands);
+      if (config.guilds.get(guildId).fleets) commands.push(...fleetCommands);
       await guild.commands.set(commands);
       console.log(`Serving ${guild.name} (${guildId})`);
     } catch (err) {
@@ -68,6 +76,8 @@ client.once(Events.ClientReady, async (c) => {
   sovWatcher.structures.start();
   // Mining ledger, monthly results and moon chunk alerts through those logins.
   mining.start();
+  // Fleet reminders and the upcoming fleets board. Idle on servers without a "fleets" block.
+  fleetCalendar.start();
 });
 
 client.on(Events.InteractionCreate, async (interaction) => {

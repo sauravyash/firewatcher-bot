@@ -225,9 +225,16 @@ export class EveClient {
    * The faction warfare faction a character is fighting for, or null. Pilots can enlist on their own,
    * even in a player corp that isn't enlisted, so the character's public faction_id comes first.
    * The corp's faction_id (enlisted corps and NPC militia corps) is the fallback.
+   * ESI answers 404 for a deleted character. It fights for no one, and mustn't stop its owner's sync.
    */
   async militiaFaction(character) {
-    const own = (await this.info('characters', character.character_id)).faction_id;
+    let own;
+    try {
+      own = (await this.info('characters', character.character_id)).faction_id;
+    } catch (err) {
+      if (err.status === 404) return null;
+      throw err;
+    }
     if (own) return own;
     return character.corporation_id ? ((await this.info('corporations', character.corporation_id)).faction_id ?? null) : null;
   }
